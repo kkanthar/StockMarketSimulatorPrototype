@@ -6,24 +6,30 @@ if (!session || session.role !== 'team') window.location.href = "index.html";
 document.getElementById('team-name').innerText = session.name.toUpperCase();
 
 let liveMarketData = { stocks: [] };
-let liveTeamData = { cash: 0, holdings: {} };
+let liveTeamData = { cash: 0, holdings: {}, history: [] };
 let selectedTicker = null;
 let currentActiveInjection = null; 
 
 const formatCurrency = (num) => num.toLocaleString('en-US', {style: 'currency', currency: 'USD'});
 
 // --- TRADINGVIEW CHART SETUP ---
-const chart = LightweightCharts.createChart(document.getElementById('chart-container'), {
-    layout: { background: { color: '#050505' }, textColor: '#d1d4dc' },
+const commonChartOptions = {
+    layout: { background: { color: 'transparent' }, textColor: '#d1d4dc' },
     grid: { vertLines: { color: '#2a2a2a' }, horzLines: { color: '#2a2a2a' } },
-});
+    rightPriceScale: { borderVisible: false },
+    timeScale: { borderVisible: false, tickMarkFormatter: (time) => `Day ${time}` }
+};
 
-const holdingsSeriesMap = new Map();
+// 1. Overall Portfolio Chart
+const portfolioChart = LightweightCharts.createChart(document.getElementById('portfolio-chart'), commonChartOptions);
+const portfolioSeries = portfolioChart.addSeries(LightweightCharts.LineSeries, { color: '#00e676', lineWidth: 2 });
+
+// 2. Individual Holdings Charts tracking
+const individualChartsMap = new Map();
 const historicalPrices = {}; 
 const CHART_COLORS = [
     '#f37021', '#00e676', '#3b82f6', '#fbbf24', '#8b5cf6', 
-    '#ff3b30', '#06b6d4', '#f43f5e', '#a855f7', '#10b981', 
-    '#eab308', '#ec4899', '#6366f1', '#14b8a6', '#84cc16'
+    '#ff3b30', '#06b6d4', '#f43f5e', '#a855f7', '#10b981'
 ];
 
 window.openTradePanel = (ticker) => {
@@ -40,7 +46,7 @@ const updateMarketTable = (stocks) => {
     const tbody = document.querySelector('#market-table tbody');
     tbody.innerHTML = '';
     stocks.forEach(stock => {
-        const chg = (stock.price - stock.prevPrice) / stock.prevPrice;
+        const chg = stock.prevPrice ? (stock.price - stock.prevPrice) / stock.prevPrice : 0;
         const color = chg >= 0 ? 'text-green' : 'text-red';
         tbody.innerHTML += `
             <tr onclick="openTradePanel('${stock.ticker}')">
@@ -74,6 +80,40 @@ const updatePortfolioTable = (holdings) => {
     }
 };
 
+const updateHoldingStatsPanels = () => {
+    if (!liveTeamData.holdings || !liveMarketData.stocks) return;
+    
+    for (const ticker of Object.keys(liveTeamData.holdings)) {
+        const holding = liveTeamData.holdings[ticker];
+        const stock = liveMarketData.stocks.find(s => s.ticker === ticker);
+        if (!stock) continue;
+
+        const currentPrice = stock.price;
+        const avgPrice = holding.totalCost / holding.shares;
+        const totalValue = currentPrice * holding.shares;
+        const pctChange = ((currentPrice - avgPrice) / avgPrice) * 100;
+        const colorClass = pctChange >= 0 ? 'text-green' : 'text-red';
+
+        const statsContainer = document.getElementById(`stats-${ticker}`);
+        if (statsContainer) {
+            statsContainer.innerHTML = `
+                <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--bbg-border); padding-bottom: 10px; margin-bottom: 15px;">
+                    <h4 style="margin: 0; color: var(--bbg-orange); font-size: 1.25rem;">${ticker} <span style="color: var(--bbg-text-muted); font-size: 0.85rem;">| ${stock.name}</span></h4>
+                    <span class="font-mono ${colorClass}" style="font-size: 1.1rem; font-weight: bold;">
+                        ${pctChange >= 0 ? '▲' : '▼'} ${Math.abs(pctChange).toFixed(2)}%
+                    </span>
+                </div>
+                <div class="holding-grid font-mono">
+                    <div><div class="label">QTY OWNED</div><div>${holding.shares}</div></div>
+                    <div><div class="label">AVG COST</div><div>${formatCurrency(avgPrice)}</div></div>
+                    <div><div class="label">LIVE PX</div><div>${formatCurrency(currentPrice)}</div></div>
+                    <div><div class="label">TOTAL VAL</div><div class="text-green">${formatCurrency(totalValue)}</div></div>
+                </div>
+            `;
+        }
+    }
+};
+
 // MARKET STATE LISTENER
 onSnapshot(doc(db, "market_state", "global"), (snap) => {
     liveMarketData = snap.data();
@@ -82,72 +122,35 @@ onSnapshot(doc(db, "market_state", "global"), (snap) => {
     document.getElementById('sim-day').innerText = liveMarketData.day;
     updateMarketTable(liveMarketData.stocks);
     
-    // --- PAUSE & END SESSION OVERLAYS ---
-    const pauseOverlay = document.getElementById('pause-overlay');
-    const endOverlay = document.getElementById('end-overlay');
-    const tradePanel = document.getElementById('trade-panel');
-    const marketStatusText = document.getElementById('market-status');
-
-    if (liveMarketData.sessionEnded) {
-        endOverlay.classList.add('show');
-        pauseOverlay.classList.remove('show');
-        tradePanel.classList.remove('open');
-        marketStatusText.innerText = "CLOSED";
-        marketStatusText.className = "text-red";
-    } else if (liveMarketData.isPaused) {
-        pauseOverlay.classList.add('show');
-        endOverlay.classList.remove('show');
-        tradePanel.classList.remove('open');
-        marketStatusText.innerText = "HALTED";
-        marketStatusText.className = "text-red";
-        
-        // Populate specific data onto the pause screen
-        document.getElementById('pause-day').innerText = liveMarketData.day;
-        if (liveTeamData && liveTeamData.netWorth) {
-            document.getElementById('pause-portfolio').innerText = formatCurrency(liveTeamData.netWorth);
-        }
-    } else {
-        pauseOverlay.classList.remove('show');
-        endOverlay.classList.remove('show');
-        marketStatusText.innerText = "OPEN";
-        marketStatusText.className = "text-green";
-    }
-
-    // Process Injection Banners & Notifications
+    // Process Injection Banners
     const banner = document.getElementById('injection-banner');
     if (liveMarketData.activeInjection && liveMarketData.injectionTicksLeft > 0) {
         const eventName = liveMarketData.activeInjection.replace(/_/g, ' ').toUpperCase();
-        
         banner.innerText = `ACTIVE EVENT: ${eventName} (${liveMarketData.injectionTicksLeft} TICKS LEFT)`;
         banner.style.display = 'block';
-
-        if (currentActiveInjection !== liveMarketData.activeInjection) {
-            currentActiveInjection = liveMarketData.activeInjection;
-            const toast = document.getElementById('event-toast');
-            document.getElementById('toast-message').innerText = `${eventName} DETECTED IN THE MARKET.`;
-            toast.classList.add('show'); 
-            setTimeout(() => toast.classList.remove('show'), 5000);
-        }
     } else {
         banner.style.display = 'none';
-        currentActiveInjection = null; 
     }
     
-    // --- DYNAMIC CHART DATA ACCUMULATION ---
+    // Dynamic Chart Data Accumulation & Updates
     liveMarketData.stocks.forEach(stock => {
         if (!historicalPrices[stock.ticker]) {
             historicalPrices[stock.ticker] = [];
         }
         
-        const history = historicalPrices[stock.ticker];
-        if (history.length === 0 || history[history.length - 1].time !== liveMarketData.day) {
-            history.push({ time: liveMarketData.day, value: stock.price });
+        const historyArray = historicalPrices[stock.ticker];
+        // Ensure no duplicate day entries
+        if (historyArray.length === 0 || historyArray[historyArray.length - 1].time !== liveMarketData.day) {
+            historyArray.push({ time: liveMarketData.day, value: stock.price });
         }
 
-        if (holdingsSeriesMap.has(stock.ticker)) {
-            holdingsSeriesMap.get(stock.ticker).update({ time: liveMarketData.day, value: stock.price });
+        // Push new data point to active individual holding charts
+        if (individualChartsMap.has(stock.ticker)) {
+            individualChartsMap.get(stock.ticker).series.update({ time: liveMarketData.day, value: stock.price });
         }
     });
+
+    updateHoldingStatsPanels();
     
     if(selectedTicker) {
         const panelStock = liveMarketData.stocks.find(s => s.ticker === selectedTicker);
@@ -155,48 +158,81 @@ onSnapshot(doc(db, "market_state", "global"), (snap) => {
     }
 });
 
+// TEAM DATA LISTENER
 onSnapshot(doc(db, "teams", session.id), (snap) => {
     liveTeamData = snap.data();
     if(!liveTeamData) return;
+    
     document.getElementById('cash-balance').innerText = formatCurrency(liveTeamData.cash);
     document.getElementById('portfolio-value').innerText = formatCurrency(liveTeamData.netWorth);
-    updatePortfolioTable(liveTeamData.holdings);
-
-    // Keep the Pause screen strictly up to date if a late network tick arrives
-    if (liveMarketData && liveMarketData.isPaused) {
-        document.getElementById('pause-portfolio').innerText = formatCurrency(liveTeamData.netWorth);
+    
+    // 1. Update Portfolio Chart (Net Worth History)
+    if (liveTeamData.history && liveTeamData.history.length > 0) {
+        // Map history to { time, value } format expected by LightweightCharts
+        const formattedHistory = liveTeamData.history.map((val, idx) => ({ time: idx + 1, value: val }));
+        portfolioSeries.setData(formattedHistory);
     }
 
-    // --- DYNAMIC CHART SERIES MANAGEMENT ---
+    updatePortfolioTable(liveTeamData.holdings);
+
+    // 2. Manage Individual Holdings Charts
     const currentHoldings = Object.keys(liveTeamData.holdings || {});
+    const container = document.getElementById('holdings-analysis-container');
+    const noHoldingsMsg = document.getElementById('no-holdings-msg');
+
+    if (currentHoldings.length === 0) {
+        noHoldingsMsg.style.display = 'block';
+    } else {
+        noHoldingsMsg.style.display = 'none';
+    }
     
-    for (const [ticker, series] of holdingsSeriesMap.entries()) {
+    // Remove charts for stocks that were sold off completely
+    for (const [ticker, data] of individualChartsMap.entries()) {
         if (!currentHoldings.includes(ticker)) {
-            chart.removeSeries(series);
-            holdingsSeriesMap.delete(ticker);
+            data.containerElement.remove();
+            individualChartsMap.delete(ticker);
         }
     }
 
+    // Add charts & stat panels for newly acquired stocks
     currentHoldings.forEach((ticker) => {
-        if (!holdingsSeriesMap.has(ticker)) {
+        if (!individualChartsMap.has(ticker)) {
+            const wrapper = document.createElement('div');
+            wrapper.className = 'holding-card';
+            wrapper.innerHTML = `
+                <div id="stats-${ticker}"></div>
+                <div id="chart-${ticker}" style="height: 250px; width: 100%;"></div>
+            `;
+            container.appendChild(wrapper);
+
+            const indChart = LightweightCharts.createChart(document.getElementById(`chart-${ticker}`), commonChartOptions);
             const stockIndex = liveMarketData.stocks.findIndex(s => s.ticker === ticker);
             const color = CHART_COLORS[stockIndex >= 0 ? stockIndex % CHART_COLORS.length : 0];
             
-            const newSeries = chart.addSeries(LightweightCharts.LineSeries, { 
-                color: color, 
-                lineWidth: 2 
-            });
+            const indSeries = indChart.addSeries(LightweightCharts.LineSeries, { color: color, lineWidth: 2 });
             
+            // Seed with historical data if available
             if (historicalPrices[ticker] && historicalPrices[ticker].length > 0) {
-                newSeries.setData(historicalPrices[ticker]);
+                indSeries.setData(historicalPrices[ticker]);
             }
             
-            holdingsSeriesMap.set(ticker, newSeries);
+            individualChartsMap.set(ticker, { chart: indChart, series: indSeries, containerElement: wrapper });
         }
     });
+
+    updateHoldingStatsPanels();
 });
 
-// Trading Logic
+// Resize Observer to keep charts fluid
+new ResizeObserver(() => {
+    portfolioChart.resize(document.getElementById('portfolio-chart').clientWidth, 350);
+    for (const [ticker, data] of individualChartsMap.entries()) {
+        const el = document.getElementById(`chart-${ticker}`);
+        if(el) data.chart.resize(el.clientWidth, 250);
+    }
+}).observe(document.body);
+
+// --- TRADING LOGIC ---
 document.getElementById('btn-buy').onclick = async () => {
     if (liveMarketData.isPaused || liveMarketData.sessionEnded) return alert("Market is currently closed.");
 

@@ -63,12 +63,18 @@
         .news-card.rumor { border-left-color: var(--bbg-orange); }
 
         .news-meta {
-            display: flex; justify-content: space-between;
+            display: flex; justify-content: space-between; align-items: center; gap: 12px;
             color: var(--bbg-text-muted); font-size: 1rem; margin-bottom: 10px; text-transform: uppercase;
         }
+        .meta-left { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
         .news-headline { font-size: 2.2rem; margin: 0 0 10px 0; line-height: 1.3; }
         .news-body { font-size: 1.4rem; color: #cccccc; margin: 0; }
         .tag { background: #222; padding: 4px 8px; border-radius: 4px; color: var(--bbg-orange); font-weight: bold; }
+        .outlet-badge {
+            background: #1a1a1a; border: 1px solid #3a3a3a; padding: 4px 10px;
+            border-radius: 4px; color: var(--bbg-text-main); font-weight: 700; letter-spacing: 0.4px;
+        }
+        .sector-badge { color: #bbbbbb; }
 
         .mover-badge {
             margin-top: 14px; font-size: 1.1rem; padding: 4px 12px;
@@ -126,37 +132,16 @@
     </div>
 
     <script type="module">
-        // ============================================================================
-        // 1. FIREBASE CONNECTION TOGGLE
-        // ----------------------------------------------------------------------------
-        // Set this to true once this file is deployed alongside admin.html and
-        // firebase-config.js. When true, this page connects to the SAME
-        // market_state/global document that engine.js writes to every tick, via
-        // onSnapshot — so headlines are always generated from live data.
-        //
-        // When false, a local mock market (schema-identical to the real one) drives
-        // the feed, so this page is fully self-contained and can be opened directly
-        // in a browser with zero setup, for testing or a standalone demo.
-        // ============================================================================
+        // Public-only projector feed: reads market_state/global and `signals` only.
+        import { OUTLETS, SIGNAL_TEMPLATES, sanitizeForProjector, escapeHtml } from './signals-data.js';
+
         const USE_FIREBASE = true;
-
-        // Update cadence (per spec: generate every 3 min, refresh/animate every 5 min).
-        // Flip DEV_MODE to true while iterating locally so you don't have to wait.
         const DEV_MODE = false;
-        const NEWS_GEN_INTERVAL   = DEV_MODE ? 15000  : 180000; // 3 minutes in production
-        const UI_REFRESH_INTERVAL = DEV_MODE ? 25000  : 300000; // 5 minutes in production
-        const MOCK_TICK_INTERVAL_MS = 4000; // mirrors engine.js's TICK_INTERVAL_MS
-        const GLOBAL_UPWARD_BIAS = 0.0005;  // mirrors engine.js's GLOBAL_UPWARD_BIAS
+        const NEWS_GEN_INTERVAL   = DEV_MODE ? 15000 : 180000;
+        const UI_REFRESH_INTERVAL = DEV_MODE ? 25000 : 300000;
+        const MOCK_TICK_INTERVAL_MS = 4000;
+        const GLOBAL_UPWARD_BIAS = 0.0005;
 
-        // ============================================================================
-        // 2. INJECTION MODIFIER TABLE
-        // ----------------------------------------------------------------------------
-        // This is a direct copy of the switch(marketData.activeInjection) block in
-        // engine.js. Keeping it as data (not a switch) lets the news generator derive
-        // tone/direction straight from the same numbers driving the actual sim.
-        // IMPORTANT: if you add a new macro/sector event in engine.js, mirror it here
-        // too, or the feed will just treat it as generic neutral chatter.
-        // ============================================================================
         const INJECTION_MODIFIERS = {
             recession:               { trend: -0.015, volMultiplier: 1.5, targetSector: 'all' },
             tech_boom:               { trend: 0.025,  volMultiplier: 1.2, targetSector: 'Technology' },
@@ -175,89 +160,65 @@
             commodity_shock:         { trend: -0.02,  volMultiplier: 1.6, targetSector: 'Materials' }
         };
 
-        // ============================================================================
-        // 3. SECTOR DEPENDENCY MAP
-        // ----------------------------------------------------------------------------
-        // Aggregated from the per-stock "// Dependencies" comments in admin.js's
-        // baseStocks array: for each sector, "correlated" is the most frequent
-        // High-tier positive dependency among its 5 stocks, and "inverse" is the most
-        // frequent High-tier inverse dependency (ties broken toward the pairing that
-        // reads most naturally, e.g. Energy <-> Materials as a symmetric inverse pair).
-        // ============================================================================
         const SECTOR_DEPENDENCIES = {
-            "Technology":              { correlated: "Financials",             inverse: "Energy" },
-            "Consumer Discretionary":  { correlated: "Transportation",         inverse: "Materials" },
-            "Consumer Staples":        { correlated: "Technology",             inverse: "Materials" },
-            "Financials":              { correlated: "Technology",             inverse: "Real Estate" },
-            "Healthcare":              { correlated: "Consumer Discretionary", inverse: "Materials" },
-            "Energy":                  { correlated: "Industrials",            inverse: "Materials" },
-            "Transportation":          { correlated: "Consumer Discretionary", inverse: "Energy" },
-            "Real Estate":             { correlated: "Financials",             inverse: "Materials" },
-            "Industrials":             { correlated: "Transportation",         inverse: "Materials" },
-            "Materials":               { correlated: "Consumer Discretionary", inverse: "Energy" }
+            "Technology":             { correlated: "Financials",             inverse: "Energy" },
+            "Consumer Discretionary": { correlated: "Transportation",         inverse: "Materials" },
+            "Consumer Staples":       { correlated: "Technology",             inverse: "Materials" },
+            "Financials":             { correlated: "Technology",             inverse: "Real Estate" },
+            "Healthcare":             { correlated: "Consumer Discretionary", inverse: "Materials" },
+            "Energy":                 { correlated: "Industrials",            inverse: "Materials" },
+            "Transportation":         { correlated: "Consumer Discretionary", inverse: "Energy" },
+            "Real Estate":            { correlated: "Financials",             inverse: "Materials" },
+            "Industrials":            { correlated: "Transportation",         inverse: "Materials" },
+            "Materials":              { correlated: "Consumer Discretionary", inverse: "Energy" }
         };
 
-        // ============================================================================
-        // 4. MOCK STOCK UNIVERSE (only used when USE_FIREBASE = false)
-        // ----------------------------------------------------------------------------
-        // Mirrors the baseStocks array in admin.js exactly (ticker/sector/price/
-        // volatility/trend), so mock-mode price action behaves like the real sim.
-        // ============================================================================
         const mockBaseStocks = [
             { ticker: "SKY", name: "Skynet AI Solutions", sector: "Technology", price: 148.25, volatility: 0.075, trend: 0.0022 },
             { ticker: "GLT", name: "Global Logic Tech", sector: "Technology", price: 85.50, volatility: 0.082, trend: 0.0018 },
             { ticker: "QTI", name: "Quantum Technologies Inc.", sector: "Technology", price: 210.00, volatility: 0.078, trend: 0.0021 },
             { ticker: "CLD", name: "Cloud Nine Data", sector: "Technology", price: 320.10, volatility: 0.085, trend: 0.0019 },
             { ticker: "BYT", name: "Bytefront Security", sector: "Technology", price: 65.75, volatility: 0.079, trend: 0.0023 },
-
             { ticker: "FFG", name: "Fabric Frontiers Group", sector: "Consumer Discretionary", price: 42.30, volatility: 0.052, trend: 0.0006 },
             { ticker: "BNG", name: "Beacon Network Group", sector: "Consumer Discretionary", price: 115.60, volatility: 0.058, trend: 0.0004 },
             { ticker: "CPF", name: "Core Peak Fitness", sector: "Consumer Discretionary", price: 28.90, volatility: 0.054, trend: 0.0005 },
             { ticker: "AVO", name: "Alt-Venture Operations", sector: "Consumer Discretionary", price: 78.40, volatility: 0.060, trend: 0.0007 },
             { ticker: "FOMO", name: "Frontline Media Outdoors", sector: "Consumer Discretionary", price: 54.25, volatility: 0.057, trend: 0.0003 },
-
             { ticker: "CCC", name: "Crown Cereals Corp", sector: "Consumer Staples", price: 92.15, volatility: 0.0075, trend: -0.0011 },
             { ticker: "PBT", name: "Pure Basic Toiletries", sector: "Consumer Staples", price: 45.80, volatility: 0.0085, trend: -0.0009 },
             { ticker: "CAFF", name: "Clear Aqua Food & Farms", sector: "Consumer Staples", price: 67.50, volatility: 0.0078, trend: -0.0010 },
             { ticker: "MMP", name: "Midland Meat Packers", sector: "Consumer Staples", price: 110.20, volatility: 0.0082, trend: -0.0012 },
             { ticker: "SOM", name: "Summit Organic Markets", sector: "Consumer Staples", price: 135.60, volatility: 0.0079, trend: -0.0008 },
-
             { ticker: "MAT", name: "Matrix Apex Trust", sector: "Financials", price: 245.00, volatility: 0.035, trend: 0.0001 },
             { ticker: "BRO", name: "BlockRoute Exchange", sector: "Financials", price: 175.50, volatility: 0.040, trend: -0.0001 },
             { ticker: "HFC", name: "Horizon Financial Credit", sector: "Financials", price: 88.20, volatility: 0.037, trend: 0.0002 },
             { ticker: "YOLO", name: "Yield Optima Lending", sector: "Financials", price: 32.40, volatility: 0.041, trend: -0.0002 },
             { ticker: "LSS", name: "Liberty Shield Solutions", sector: "Financials", price: 15.80, volatility: 0.036, trend: 0.0000 },
-
             { ticker: "PLC", name: "Placid Life Sciences", sector: "Healthcare", price: 125.30, volatility: 0.058, trend: 0.0011 },
             { ticker: "CRU", name: "Cybernetics Research Union", sector: "Healthcare", price: 198.50, volatility: 0.065, trend: 0.0009 },
             { ticker: "WMD", name: "WellMed Diagnostics", sector: "Healthcare", price: 64.20, volatility: 0.060, trend: 0.0012 },
             { ticker: "SOT", name: "Summit Oncology Therapeutics", sector: "Healthcare", price: 42.10, volatility: 0.064, trend: 0.0008 },
             { ticker: "BNB", name: "BioNova Biotech", sector: "Healthcare", price: 89.60, volatility: 0.061, trend: 0.0010 },
-
             { ticker: "HWP", name: "Horizon Wind Power", sector: "Energy", price: 76.40, volatility: 0.064, trend: 0.0006 },
             { ticker: "SUN", name: "Sunburst Solar Networks", sector: "Energy", price: 52.80, volatility: 0.071, trend: 0.0004 },
             { ticker: "SMG", name: "Sovereign Mining & Gas", sector: "Energy", price: 145.20, volatility: 0.067, trend: 0.0005 },
             { ticker: "SEC", name: "Static Energy Corp", sector: "Energy", price: 38.50, volatility: 0.070, trend: 0.0003 },
             { ticker: "RGI", name: "Radiance Generation Inc.", sector: "Energy", price: 112.90, volatility: 0.065, trend: 0.0007 },
-
             { ticker: "LLA", name: "Latitude Logistics Airlines", sector: "Transportation", price: 84.60, volatility: 0.041, trend: -0.0006 },
             { ticker: "SMD", name: "Swift Mail Delivery", sector: "Transportation", price: 165.20, volatility: 0.046, trend: -0.0004 },
             { ticker: "TJR", name: "Transit Jet Rideshare", sector: "Transportation", price: 48.90, volatility: 0.043, trend: -0.0005 },
             { ticker: "TPA", name: "Trans-Pacific Aerospace", sector: "Transportation", price: 215.40, volatility: 0.047, trend: -0.0003 },
             { ticker: "HBL", name: "Horizon Bulk Logistics", sector: "Transportation", price: 95.80, volatility: 0.042, trend: -0.0007 },
-
             { ticker: "SBC", name: "Skyline Block Condos", sector: "Real Estate", price: 130.50, volatility: 0.024, trend: -0.0011 },
             { ticker: "HHR", name: "Horizon Housing REIT", sector: "Real Estate", price: 68.20, volatility: 0.028, trend: -0.0009 },
             { ticker: "MVL", name: "Metro Valley Land", sector: "Real Estate", price: 185.90, volatility: 0.025, trend: -0.0010 },
             { ticker: "SLE", name: "Summit Land Estates", sector: "Real Estate", price: 45.60, volatility: 0.027, trend: -0.0012 },
             { ticker: "MBR", name: "Meridian Bay Rentals", sector: "Real Estate", price: 58.40, volatility: 0.026, trend: -0.0008 },
-
             { ticker: "DTS", name: "Dynamic Transit Solutions", sector: "Industrials", price: 110.30, volatility: 0.047, trend: 0.0001 },
             { ticker: "LHT", name: "Lighthouse Heavy Tools", sector: "Industrials", price: 82.15, volatility: 0.052, trend: -0.0001 },
             { ticker: "AHI", name: "Apex Heavy Industries", sector: "Industrials", price: 145.20, volatility: 0.049, trend: 0.0002 },
             { ticker: "TMG", name: "Titan Machinery Group", sector: "Industrials", price: 95.80, volatility: 0.053, trend: -0.0002 },
             { ticker: "OPC", name: "Omni-Packaging Corp", sector: "Industrials", price: 65.40, volatility: 0.048, trend: 0.0000 },
-
             { ticker: "SYN", name: "Synthex Textiles", sector: "Materials", price: 32.70, volatility: 0.053, trend: -0.0006 },
             { ticker: "CMG", name: "Core Mining", sector: "Materials", price: 88.50, volatility: 0.059, trend: -0.0004 },
             { ticker: "PRP", name: "Prime Polymers", sector: "Materials", price: 76.50, volatility: 0.055, trend: -0.0005 },
@@ -265,10 +226,6 @@
             { ticker: "MDC", name: "Meridian Dirt & Concrete", sector: "Materials", price: 55.90, volatility: 0.054, trend: -0.0007 }
         ];
 
-        // ============================================================================
-        // 5. HEADLINE / BODY TEMPLATE LIBRARY
-        // Placeholders use {key} syntax and are filled by fill(str, data).
-        // ============================================================================
         const HEADLINES = {
             broadBoom: [
                 "BROAD RALLY: {label} LIFTS THE ENTIRE TAPE",
@@ -306,7 +263,7 @@
             rumor: [
                 "UNVERIFIED: {sourceSectorUpper} JITTERS BLEED INTO {targetSectorUpper}",
                 "DESK CHATTER: {sourceSectorUpper} MOVE SPARKS {sentiment} FOR {targetSectorUpper}",
-                "TRADING FLOOR RUMOR: {targetSectorUpper} EYED AS {sourceSectorUpper} FALLOUT SPREADS"
+                "TRADING FLOOR TALK: {targetSectorUpper} EYED AS {sourceSectorUpper} FLOWS SHIFT"
             ]
         };
 
@@ -344,9 +301,6 @@
             ]
         };
 
-        // ============================================================================
-        // 6. STATE
-        // ============================================================================
         let marketState = {
             isPaused: false,
             sessionEnded: false,
@@ -356,19 +310,15 @@
             stocks: []
         };
         let newsArchive = [];
-        let db, fsDoc, fsOnSnapshot, fsUpdateDoc; // populated only if USE_FIREBASE
+        let publishedSignals = [];
+        let db, fsDoc, fsOnSnapshot, fsUpdateDoc;
 
-        // ============================================================================
-        // 7. HELPERS
-        // ============================================================================
         function fill(str, data) {
             return str.replace(/\{(\w+)\}/g, (_, k) => (data[k] !== undefined && data[k] !== null ? data[k] : ''));
         }
         function pick(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
-        function fmtPct(n) {
-            const sign = n > 0 ? '+' : '';
-            return `${sign}${n.toFixed(2)}%`;
-        }
+        function pickOutlet() { return pick(OUTLETS); }
+        function fmtPct(n) { return `${n > 0 ? '+' : ''}${n.toFixed(2)}%`; }
         function pctChange(stock) {
             if (!stock.prevPrice) return 0;
             return ((stock.price - stock.prevPrice) / stock.prevPrice) * 100;
@@ -379,8 +329,7 @@
             return pool.reduce((best, s) => Math.abs(pctChange(s)) > Math.abs(pctChange(best)) ? s : best, pool[0]);
         }
         function pickRandomSector() {
-            const sectors = Object.keys(SECTOR_DEPENDENCIES);
-            return sectors[Math.floor(Math.random() * sectors.length)];
+            return pick(Object.keys(SECTOR_DEPENDENCIES));
         }
         function spilloverSentence(sector, tone) {
             const dep = SECTOR_DEPENDENCIES[sector];
@@ -397,41 +346,49 @@
             return { scope, tone, sector: mod.targetSector, volMultiplier: mod.volMultiplier, label: type.replace(/_/g, ' ').toUpperCase() };
         }
 
-        // ============================================================================
-        // 8. NEWS GENERATION
-        // ============================================================================
-        function pushNews({ headline, body, type, tag, mover }) {
-            const newsItem = {
-                headline, body, type, tag, mover,
-                time: new Date().toLocaleTimeString('en-US', { hour12: false }),
-                day: marketState.day
-            };
-            newsArchive.unshift(newsItem);
+        function pushNews({ headline, body, type, tag, mover, outletName, sector }) {
+            const chosenOutlet = outletName || pickOutlet().name;
+            const now = Date.now();
+            newsArchive.unshift({
+                headline,
+                body,
+                type,
+                tag,
+                mover: mover || null,
+                outletName: chosenOutlet,
+                sector: sector || 'Market',
+                time: new Date(now).toLocaleTimeString('en-US', { hour12: false }),
+                day: marketState.day,
+                sortTs: now
+            });
             if (newsArchive.length > 20) newsArchive.pop();
-            console.log(`[NEWS] (${tag}) ${headline}`);
         }
 
         function pushInjectionHeadline(type) {
             const c = classify(type);
             if (!c) return;
             const mover = topMover(c.sector);
-            const pct = mover ? fmtPct(pctChange(mover)) : fmtPct((Math.random() * 2 + 0.2));
+            const pct = mover ? fmtPct(pctChange(mover)) : fmtPct(Math.random() * 2 + 0.2);
             const sectorUpper = c.sector === 'all' ? 'THE BROADER MARKET' : c.sector.toUpperCase();
             const data = {
-                label: c.label, sectorUpper, sector: c.sector, ticker: mover ? mover.ticker : 'THE TAPE',
-                company: mover ? mover.name : 'Benchmark names', pct, volMultiplier: c.volMultiplier,
+                label: c.label, sectorUpper, sector: c.sector,
+                ticker: mover ? mover.ticker : 'THE TAPE',
+                company: mover ? mover.name : 'Benchmark names',
+                pct, volMultiplier: c.volMultiplier,
                 spillover: c.scope === 'sector' ? spilloverSentence(c.sector, c.tone) : ''
             };
-
             const key = c.scope === 'broad'
                 ? (c.tone === 'boom' ? 'broadBoom' : c.tone === 'crash' ? 'broadCrash' : 'broadNeutral')
                 : (c.tone === 'crash' ? 'sectorCrash' : 'sectorBoom');
-
-            const headline = fill(pick(HEADLINES[key]), data);
-            const body = fill(pick(BODIES[key]), data);
-            const uiType = c.tone === 'boom' ? 'positive' : (c.tone === 'crash' ? 'urgent' : 'urgent');
-
-            pushNews({ headline, body, type: uiType, tag: c.label, mover: mover ? { ticker: mover.ticker, pct: pctChange(mover) } : null });
+            pushNews({
+                headline: fill(pick(HEADLINES[key]), data),
+                body: fill(pick(BODIES[key]), data),
+                type: c.tone === 'boom' ? 'positive' : 'urgent',
+                tag: c.label,
+                mover: mover ? { ticker: mover.ticker, pct: pctChange(mover) } : null,
+                outletName: pickOutlet().name,
+                sector: c.sector === 'all' ? 'Macro' : c.sector
+            });
         }
 
         function generateDependencyRumor(sourceSector) {
@@ -439,38 +396,57 @@
             if (!dep) return;
             const isPositive = Math.random() > 0.5;
             const targetSector = isPositive ? dep.correlated : dep.inverse;
-            const sentiment = isPositive ? 'positive spillover' : 'collateral damage';
             const data = {
                 sourceSector, targetSector,
-                sourceSectorUpper: sourceSector.toUpperCase(), targetSectorUpper: targetSector.toUpperCase(),
-                sentiment
+                sourceSectorUpper: sourceSector.toUpperCase(),
+                targetSectorUpper: targetSector.toUpperCase(),
+                sentiment: isPositive ? 'positive spillover' : 'collateral damage'
             };
             pushNews({
                 headline: fill(pick(HEADLINES.rumor), data),
                 body: fill(pick(BODIES.rumor), data),
-                type: 'rumor', tag: 'RUMOR'
+                type: 'rumor',
+                tag: 'RUMOR',
+                outletName: pickOutlet().name,
+                sector: targetSector
+            });
+        }
+
+        function pushRandomTemplateSignal() {
+            const tpl = pick(SIGNAL_TEMPLATES);
+            const outlet = pickOutlet();
+            pushNews({
+                headline: tpl.headline,
+                body: tpl.body,
+                type: 'rumor',
+                tag: 'RUMOR',
+                outletName: outlet.name,
+                sector: tpl.sector
             });
         }
 
         function pushNeutralHeadline() {
             const mover = topMover('all');
             const pct = mover ? fmtPct(pctChange(mover)) : fmtPct(0);
-            const data = { day: marketState.day, ticker: mover ? mover.ticker : 'the index', company: mover ? mover.name : 'The broad tape', pct };
+            const data = {
+                day: marketState.day,
+                ticker: mover ? mover.ticker : 'the index',
+                company: mover ? mover.name : 'The broad tape',
+                pct
+            };
             pushNews({
                 headline: fill(pick(HEADLINES.neutral), data),
                 body: fill(pick(BODIES.neutral), data),
-                type: 'neutral', tag: 'MARKET',
-                mover: mover ? { ticker: mover.ticker, pct: pctChange(mover) } : null
+                type: 'neutral',
+                tag: 'MARKET',
+                mover: mover ? { ticker: mover.ticker, pct: pctChange(mover) } : null,
+                outletName: pickOutlet().name,
+                sector: mover ? mover.sector : 'Macro'
             });
         }
 
         function generateNews() {
-            if (marketState.isPaused || marketState.sessionEnded) {
-                console.log('[NEWS] Generation skipped — market paused/ended.');
-                return;
-            }
-            console.log(`[NEWS] Generating headline for Day ${marketState.day}...`);
-
+            if (marketState.isPaused || marketState.sessionEnded) return;
             const hasInjection = marketState.activeInjection && marketState.injectionTicksLeft > 0;
             const roll = Math.random();
 
@@ -481,41 +457,51 @@
                     const source = (mod && mod.targetSector !== 'all') ? mod.targetSector : pickRandomSector();
                     generateDependencyRumor(source);
                 }
-            } else if (roll > 0.6) {
+            } else if (roll > 0.72) {
+                pushRandomTemplateSignal();
+            } else if (roll > 0.45) {
                 generateDependencyRumor(pickRandomSector());
             } else {
                 pushNeutralHeadline();
             }
         }
 
-        // ============================================================================
-        // 9. UI RENDERING
-        // ============================================================================
-        function renderNewsUI() {
-            if (marketState.isPaused) return;
+        function renderNewsUI(force = false) {
+            if (marketState.isPaused && !force) return;
             const wrap = document.getElementById('cards-wrap');
             wrap.innerHTML = '';
 
-            const displayItems = newsArchive.slice(0, 4);
+            // Merge published items from Firestore `signals` and local ambient chatter;
+            // newest items always sit at the top.
+            const displayItems = [...publishedSignals, ...newsArchive]
+                .sort((a, b) => (b.sortTs || 0) - (a.sortTs || 0))
+                .slice(0, 4);
+
             displayItems.forEach((item, index) => {
                 const card = document.createElement('div');
-                card.className = `news-card ${item.type}`;
+                card.className = `news-card ${escapeHtml(item.type || 'rumor')}`;
                 card.style.animationDelay = `${index * 0.1}s`;
+
                 const moverHTML = item.mover
-                    ? `<div class="mover-badge font-mono ${item.mover.pct >= 0 ? 'text-green' : 'text-red'}">${item.mover.ticker} ${item.mover.pct >= 0 ? '▲' : '▼'} ${Math.abs(item.mover.pct).toFixed(2)}%</div>`
+                    ? `<div class="mover-badge font-mono ${item.mover.pct >= 0 ? 'text-green' : 'text-red'}">${escapeHtml(item.mover.ticker)} ${item.mover.pct >= 0 ? '▲' : '▼'} ${Math.abs(item.mover.pct).toFixed(2)}%</div>`
                     : '';
+
                 card.innerHTML = `
                     <div class="news-meta">
-                        <span><span class="tag">${item.tag}</span> | DAY ${item.day}</span>
-                        <span class="font-mono">${item.time}</span>
+                        <span class="meta-left">
+                            <span class="outlet-badge">${escapeHtml(item.outletName)}</span>
+                            <span class="tag">${escapeHtml(item.tag)}</span>
+                            <span class="sector-badge">${escapeHtml(item.sector)}</span>
+                            <span>| DAY ${escapeHtml(item.day)}</span>
+                        </span>
+                        <span class="font-mono">${escapeHtml(item.time)}</span>
                     </div>
-                    <h2 class="news-headline">${item.headline}</h2>
-                    <p class="news-body">${item.body}</p>
+                    <h2 class="news-headline">${escapeHtml(item.headline)}</h2>
+                    <p class="news-body">${escapeHtml(item.body)}</p>
                     ${moverHTML}
                 `;
                 wrap.appendChild(card);
             });
-            console.log(`[UI REFRESH] Rendered ${displayItems.length} card(s) to screen.`);
         }
 
         function renderTicker() {
@@ -525,9 +511,8 @@
                 const pct = pctChange(s);
                 const color = pct > 0 ? 'text-green' : (pct < 0 ? 'text-red' : '');
                 const arrow = pct > 0 ? '▲' : (pct < 0 ? '▼' : '—');
-                return `<span class="ticker-item">${s.ticker} <span class="${color}">${arrow} ${Math.abs(pct).toFixed(2)}%</span></span>`;
+                return `<span class="ticker-item">${escapeHtml(s.ticker)} <span class="${color}">${arrow} ${Math.abs(pct).toFixed(2)}%</span></span>`;
             }).join('');
-            console.log(`[TICKER] Refreshed ${marketState.stocks.length} tickers.`);
         }
 
         function updatePauseUI() {
@@ -557,64 +542,72 @@
             }
         }
 
-        // ============================================================================
-        // 10. DATA FLOW — single entry point for both Firebase snapshots and mock ticks
-        // ============================================================================
         function handleMarketUpdate(data) {
             marketState = data;
             document.getElementById('day-display').innerText = `DAY: ${marketState.day}`;
             renderTicker();
             updatePauseUI();
-            console.log(`[DATA] Market state updated — Day ${marketState.day}, paused=${marketState.isPaused}, injection=${marketState.activeInjection || 'none'}`);
         }
 
-        // ============================================================================
-        // 11. FIREBASE MODE
-        // ----------------------------------------------------------------------------
-        // Mirrors admin.js's own import pattern exactly:
-        //   import { db } from './firebase-config.js';
-        //   import { doc, onSnapshot } from ".../firebase-firestore.js";
-        // Loaded dynamically (not as static top-level imports) so this file still
-        // runs standalone with USE_FIREBASE = false even if firebase-config.js
-        // isn't present alongside it.
-        // ============================================================================
         async function initFirebase() {
             try {
-                const cfg = await import('firebase-config.js');
+                const cfg = await import('./firebase-config.js');
                 const fs = await import("https://www.gstatic.com/firebasejs/10.8.1/firebase-firestore.js");
                 db = cfg.db;
-                fsDoc = fs.doc; fsOnSnapshot = fs.onSnapshot; fsUpdateDoc = fs.updateDoc;
+                fsDoc = fs.doc;
+                fsOnSnapshot = fs.onSnapshot;
+                fsUpdateDoc = fs.updateDoc;
 
                 fsOnSnapshot(fsDoc(db, 'market_state', 'global'), (snap) => {
                     const data = snap.data();
-                    if (!data) { console.log('[FIREBASE] market_state/global does not exist yet.'); return; }
+                    if (!data) return;
                     handleMarketUpdate(data);
+                }, (err) => {
+                    console.error('[FIREBASE] Market listener error:', err);
                 });
-                console.log('[FIREBASE] Connected — listening to market_state/global.');
+
+                const signalsQuery = fs.query(
+                    fs.collection(db, 'signals'),
+                    fs.orderBy('publishedAt', 'desc'),
+                    fs.limit(20)
+                );
+                fsOnSnapshot(signalsQuery, (snap) => {
+                    publishedSignals = [];
+                    snap.forEach((docSnap) => {
+                        const raw = docSnap.data();
+                        const clean = sanitizeForProjector(raw);
+                        if (!clean) return;
+                        const tsDate = raw.publishedAt && typeof raw.publishedAt.toDate === 'function'
+                            ? raw.publishedAt.toDate()
+                            : new Date();
+                        publishedSignals.push({
+                            ...clean,
+                            type: 'rumor',
+                            time: tsDate.toLocaleTimeString('en-US', { hour12: false }),
+                            sortTs: tsDate.getTime(),
+                            mover: null
+                        });
+                    });
+                    renderNewsUI(true);
+                }, (err) => {
+                    console.error('[FIREBASE] Feed listener error:', err);
+                });
             } catch (err) {
                 console.error('[FIREBASE] Connection failed, falling back to mock data.', err);
                 startMockMode();
             }
         }
 
-        // ============================================================================
-        // 12. MOCK MODE — mirrors engine.js's gameTick() price-update math exactly
-        // ============================================================================
         function mockTick() {
             if (marketState.isPaused || marketState.sessionEnded) return;
-
             let injectionModifier = { trend: 0, volMultiplier: 1, targetSector: 'all' };
             if (marketState.activeInjection && marketState.injectionTicksLeft > 0) {
                 injectionModifier = INJECTION_MODIFIERS[marketState.activeInjection] || injectionModifier;
                 marketState.injectionTicksLeft--;
                 if (marketState.injectionTicksLeft === 0) marketState.activeInjection = null;
             } else if (Math.random() < 0.04) {
-                // Standalone demo convenience: occasionally auto-fire a random event
-                // so the mock feed has something to talk about without admin.html open.
-                const types = Object.keys(INJECTION_MODIFIERS);
-                marketState.activeInjection = pick(types);
+                marketState.activeInjection = pick(Object.keys(INJECTION_MODIFIERS));
                 marketState.injectionTicksLeft = 10;
-                console.log(`[MOCK] Auto-triggered injection: ${marketState.activeInjection}`);
             }
 
             marketState.stocks = marketState.stocks.map(stock => {
@@ -625,8 +618,7 @@
                     activeVol *= injectionModifier.volMultiplier;
                 }
                 const change = stock.price * (activeTrend + (Math.random() - 0.5) * activeVol);
-                const newPrice = Math.max(1, stock.price + change);
-                return { ...stock, prevPrice: stock.price, price: newPrice };
+                return { ...stock, prevPrice: stock.price, price: Math.max(1, stock.price + change) };
             });
 
             marketState.day++;
@@ -634,17 +626,15 @@
         }
 
         function startMockMode() {
-            document.getElementById('mode-badge').innerText = 'MOCK DATA';
-            document.getElementById('mode-badge').classList.add('mock');
+            const badge = document.getElementById('mode-badge');
+            badge.innerText = 'MOCK DATA';
+            badge.classList.remove('live');
+            badge.classList.add('mock');
             marketState.stocks = mockBaseStocks.map(s => ({ ...s, prevPrice: s.price }));
             handleMarketUpdate(marketState);
             setInterval(mockTick, MOCK_TICK_INTERVAL_MS);
-            console.log(`[MOCK] Standalone mock market running — tick every ${MOCK_TICK_INTERVAL_MS}ms.`);
         }
 
-        // ============================================================================
-        // 13. CONTROLS
-        // ============================================================================
         window.togglePause = async () => {
             if (marketState.sessionEnded) return;
             if (USE_FIREBASE && fsUpdateDoc) {
@@ -657,23 +647,27 @@
             }
         };
 
-        // ============================================================================
-        // 14. BOOT
-        // ============================================================================
         if (USE_FIREBASE) {
-            document.getElementById('mode-badge').innerText = 'LIVE FIREBASE';
-            document.getElementById('mode-badge').classList.add('live');
+            const badge = document.getElementById('mode-badge');
+            badge.innerText = 'LIVE FIREBASE';
+            badge.classList.add('live');
             initFirebase();
         } else {
             startMockMode();
         }
 
         setInterval(generateNews, NEWS_GEN_INTERVAL);
-        setInterval(renderNewsUI, UI_REFRESH_INTERVAL);
-        console.log(`[BOOT] News generation every ${NEWS_GEN_INTERVAL}ms, UI refresh every ${UI_REFRESH_INTERVAL}ms.`);
+        setInterval(() => renderNewsUI(false), UI_REFRESH_INTERVAL);
 
-        pushNews({ headline: 'TERMINAL ONLINE', body: 'Awaiting initial market data. Connection to global matrix established.', type: 'neutral', tag: 'SYSTEM' });
-        renderNewsUI();
+        pushNews({
+            headline: 'TERMINAL ONLINE',
+            body: 'Awaiting initial market data. Connection to global matrix established.',
+            type: 'neutral',
+            tag: 'SYSTEM',
+            outletName: 'Meridian Wire',
+            sector: 'Macro'
+        });
+        renderNewsUI(true);
     </script>
 </body>
 </html>

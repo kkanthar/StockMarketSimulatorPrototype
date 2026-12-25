@@ -13,25 +13,69 @@
         }
         * { box-sizing: border-box; font-family: var(--font-stack); }
         body { background-color: var(--bbg-bg); color: var(--bbg-text-main); margin: 0; padding: 20px; font-size: 14px; }
-        
+
         .header { border-bottom: 1px solid var(--bbg-border); padding-bottom: 15px; margin-bottom: 20px; }
         h2 { color: var(--bbg-orange); margin: 0; font-size: 1.5rem; }
         .font-mono { font-family: 'SF Mono', Consolas, monospace; font-variant-numeric: tabular-nums; }
-        
+
         .grid { display: grid; grid-template-columns: 2fr 1fr; gap: 15px; }
         .panel { background: var(--bbg-panel); border: 1px solid var(--bbg-border); padding: 15px; }
-        
+
         table { width: 100%; border-collapse: collapse; }
-        th, td { text-align: right; padding: 10px; border-bottom: 1px solid var(--bbg-border); }
+        th, td { text-align: right; padding: 10px; border-bottom: 1px solid var(--bbg-border); vertical-align: top; }
         th { color: var(--bbg-text-muted); font-size: 0.75rem; text-transform: uppercase; }
         th:first-child, td:first-child { text-align: left; }
-        
+
         button { width: 100%; padding: 10px; margin: 5px 0; border: 1px solid var(--bbg-border); background: transparent; color: white; cursor: pointer; text-align: left; text-transform: uppercase; font-weight: bold; transition: 0.2s; }
         button:hover:not(:disabled) { background: rgba(255,255,255,0.1); }
         button:disabled { opacity: 0.3; cursor: not-allowed; }
-        
+
         .text-green { color: var(--bbg-green); } .text-red { color: var(--bbg-red); }
+        .text-orange { color: var(--bbg-orange); }
         .feed-item { padding: 8px 0; border-bottom: 1px dashed var(--bbg-border); font-size: 0.85rem; }
+
+        /* Signal Dispatch & Truth Ledger */
+        .signal-section { margin-top: 15px; }
+        .signal-form-grid {
+            display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 10px;
+        }
+        .field { display: flex; flex-direction: column; gap: 4px; }
+        .field.full { grid-column: 1 / -1; }
+        .field.span2 { grid-column: span 2; }
+        .field label { font-size: 0.72rem; color: var(--bbg-text-muted); text-transform: uppercase; letter-spacing: 0.4px; }
+        input, select, textarea {
+            background: var(--bbg-bg); border: 1px solid var(--bbg-border); color: var(--bbg-text-main);
+            padding: 8px 10px; font-size: 0.9rem; width: 100%;
+        }
+        textarea { resize: vertical; min-height: 60px; }
+        .hint-box {
+            border: 1px solid var(--bbg-border); border-left: 4px solid var(--bbg-orange);
+            background: var(--bbg-bg); padding: 10px 12px; margin: 10px 0; font-size: 0.85rem;
+        }
+        .btn-publish {
+            background: var(--bbg-orange); color: #000; border: none; text-align: center;
+            padding: 12px; font-size: 0.95rem; letter-spacing: 0.6px;
+        }
+        .btn-publish:hover:not(:disabled) { filter: brightness(1.1); background: var(--bbg-orange); }
+        #signal-status-msg { font-size: 0.85rem; min-height: 20px; margin-top: 6px; }
+
+        .ledger-table th, .ledger-table td { text-align: left; font-size: 0.82rem; padding: 8px; }
+        .pill {
+            display: inline-block; padding: 2px 7px; border-radius: 3px;
+            font-size: 0.72rem; font-weight: bold; text-transform: uppercase; border: 1px solid var(--bbg-border);
+        }
+        .pill-real { color: var(--bbg-green); border-color: var(--bbg-green); }
+        .pill-dud { color: var(--bbg-text-muted); border-color: #555; }
+        .pill-misleading { color: var(--bbg-red); border-color: var(--bbg-red); }
+        .pill-undecided { color: var(--bbg-orange); border-color: var(--bbg-orange); }
+        .pill-due { background: var(--bbg-orange); color: #000; border-color: var(--bbg-orange); margin-left: 4px; }
+
+        .ledger-actions { display: flex; flex-direction: column; gap: 5px; min-width: 190px; }
+        .ledger-btn-row { display: flex; gap: 5px; }
+        .btn-sm { width: auto; flex: 1; padding: 5px 8px; margin: 0; font-size: 0.72rem; text-align: center; }
+        .btn-sm.trigger { border-color: var(--bbg-green); color: var(--bbg-green); }
+        .btn-sm.dud { border-color: #666; color: #ccc; }
+        .btn-sm.del { border-color: var(--bbg-red); color: var(--bbg-red); }
 
         /* FINAL LEADERBOARD OVERLAY */
         .final-overlay {
@@ -44,9 +88,14 @@
         .final-overlay p { color: var(--bbg-text-muted); font-size: 1.5rem; letter-spacing: 1px; margin-top: 10px; text-transform: uppercase; }
         .final-overlay table { width: 80%; max-width: 1000px; margin-top: 40px; background: var(--bbg-panel); border: 1px solid var(--bbg-border); }
         .final-overlay th, .final-overlay td { padding: 15px 20px; font-size: 1.2rem; }
-        
+
         .btn-reset { margin-top: 40px; width: 300px; background: transparent; border: 2px solid var(--bbg-red); color: var(--bbg-red); font-size: 1.2rem; padding: 15px; text-align: center; }
         .btn-reset:hover { background: var(--bbg-red); color: white; }
+
+        @media (max-width: 960px) {
+            .grid, .signal-form-grid { grid-template-columns: 1fr; }
+            .field.span2 { grid-column: auto; }
+        }
     </style>
 </head>
 <body>
@@ -63,7 +112,9 @@
 
     <div class="header">
         <h2>SYSADMIN OVERWATCH</h2>
-        <div style="color: var(--bbg-text-muted);">ACTIVE INJECTION: <strong id="active-injection" class="text-red">NONE</strong></div>
+        <div style="color: var(--bbg-text-muted);">
+            DAY: <strong id="admin-day">1</strong> | ACTIVE INJECTION: <strong id="active-injection" class="text-red">NONE</strong>
+        </div>
     </div>
 
     <div class="grid">
@@ -74,12 +125,13 @@
                 <tbody></tbody>
             </table>
         </div>
-        
+
         <div class="panel">
             <h3 style="margin-top: 0; color: var(--bbg-text-muted);">SIMULATION CONTROLS</h3>
             <button id="btn-pause" onclick="togglePause()" style="border-left: 4px solid var(--bbg-orange);">PAUSE MARKET</button>
             <button id="btn-end" onclick="endSession()" style="border-left: 4px solid var(--bbg-red);">END SESSION</button>
             <button onclick="openNewsFeed()" style="border-left: 4px solid #007aff;">OPEN NEWS FEED (PROJECTOR)</button>
+            <button onclick="openReputabilitySheets()" style="border-left: 4px solid var(--bbg-orange);">PRINT REPUTABILITY SHEETS</button>
 
             <h3 style="margin-top: 20px; color: var(--bbg-text-muted);">MACRO INJECTIONS</h3>
             <button onclick="triggerInjection('recession')" style="border-left: 4px solid var(--bbg-red);">Recession (Bear)</button>
@@ -87,7 +139,7 @@
             <button onclick="triggerInjection('rate_hike')" style="border-left: 4px solid var(--bbg-orange);">Rate Hike</button>
             <button onclick="triggerInjection('inflation')" style="border-left: 4px solid #8b5cf6;">Inflation Spike</button>
             <button onclick="triggerInjection('recovery')" style="border-left: 4px solid #007aff;">Recovery</button>
-            
+
             <h3 style="margin-top: 20px; color: var(--bbg-text-muted);">SECTOR INJECTIONS</h3>
             <button onclick="triggerInjection('ai_boom')" style="border-left: 4px solid var(--bbg-green);">AI Boom (Tech)</button>
             <button onclick="triggerInjection('energy_crisis')" style="border-left: 4px solid var(--bbg-orange);">Energy Crisis</button>
@@ -102,6 +154,91 @@
 
             <h3 style="margin-top: 20px; color: var(--bbg-text-muted);">ACTION FEED</h3>
             <div id="action-feed" class="font-mono"></div>
+        </div>
+    </div>
+
+    <div class="panel signal-section">
+        <h3 style="margin-top: 0; color: var(--bbg-orange);">SIGNAL DISPATCH (NEVER AUTO-TRIGGERS INJECTIONS)</h3>
+        <div class="signal-form-grid">
+            <div class="field">
+                <label for="sig-outlet">Outlet</label>
+                <select id="sig-outlet"></select>
+            </div>
+            <div class="field">
+                <label for="sig-sector">Sector</label>
+                <select id="sig-sector"></select>
+            </div>
+            <div class="field">
+                <label for="sig-template">Prepared Template (Optional)</label>
+                <select id="sig-template"></select>
+            </div>
+
+            <div class="field span2">
+                <label for="sig-headline">Headline (shown on projector)</label>
+                <input type="text" id="sig-headline" placeholder="Subtle early sign or rumor headline...">
+            </div>
+            <div class="field">
+                <label for="sig-tag">Card Tag</label>
+                <select id="sig-tag">
+                    <option value="RUMOR">RUMOR</option>
+                    <option value="EARLY SIGN">EARLY SIGN</option>
+                    <option value="DESK NOTE">DESK NOTE</option>
+                    <option value="CHANNEL CHECK">CHANNEL CHECK</option>
+                </select>
+            </div>
+
+            <div class="field full">
+                <label for="sig-body">Body Copy (shown on projector)</label>
+                <textarea id="sig-body" placeholder="Indirect phrasing — never announce certainty or mention truth status."></textarea>
+            </div>
+
+            <div class="field">
+                <label for="sig-intended">Admin Truth Status (Admin-Only)</label>
+                <select id="sig-intended">
+                    <option value="undecided">Undecided</option>
+                    <option value="real">Real (Plan to Trigger)</option>
+                    <option value="dud">Dud (False Alarm)</option>
+                    <option value="misleading">Misleading (Pair w/ Other Event)</option>
+                </select>
+            </div>
+            <div class="field">
+                <label for="sig-injection">Linked Injection (Manual Only)</label>
+                <select id="sig-injection"></select>
+            </div>
+            <div class="field">
+                <label for="sig-scheduled-day">Target Day Reminder (Optional, Manual)</label>
+                <input type="number" id="sig-scheduled-day" min="1" placeholder="e.g. 25 (flags DUE only)">
+            </div>
+
+            <div class="field full">
+                <label for="sig-notes">Admin Notes (Admin-Only)</label>
+                <input type="text" id="sig-notes" placeholder="Optional private reminder...">
+            </div>
+        </div>
+
+        <div id="sig-reputability-hint" class="hint-box"></div>
+        <button id="btn-publish-signal" class="btn-publish">PUBLISH SIGNAL TO PROJECTOR</button>
+        <div id="signal-status-msg" class="font-mono"></div>
+
+        <h3 style="margin: 22px 0 8px 0; color: var(--bbg-text-muted);">PUBLISHED SIGNALS & TRUTH LEDGER (ADMIN-ONLY)</h3>
+        <div style="overflow-x: auto;">
+            <table class="ledger-table">
+                <thead>
+                    <tr>
+                        <th>Day</th>
+                        <th>Outlet (Rating)</th>
+                        <th>Sector</th>
+                        <th>Headline / Notes</th>
+                        <th>Intended</th>
+                        <th>Target Day</th>
+                        <th>Outcome</th>
+                        <th>Manual Follow-Through</th>
+                    </tr>
+                </thead>
+                <tbody id="signals-ledger-body">
+                    <tr><td colspan="8" style="color: var(--bbg-text-muted);">No signals published yet.</td></tr>
+                </tbody>
+            </table>
         </div>
     </div>
 

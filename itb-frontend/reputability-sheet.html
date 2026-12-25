@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>In The Black | Printable Source Reliability Sheets</title>
+    <style>
+        * { box-sizing: border-box; font-family: 'Inter', 'Helvetica Neue', Arial, sans-serif; }
+        body { margin: 0; background: #e5e5e5; color: #111; }
+
+        .toolbar {
+            background: #111; color: #f5f5f5; padding: 14px 24px;
+            display: flex; flex-wrap: wrap; gap: 14px; align-items: center;
+            border-bottom: 3px solid #f37021;
+        }
+        .toolbar label { font-size: 12px; text-transform: uppercase; color: #aaa; display: flex; flex-direction: column; gap: 4px; }
+        .toolbar input {
+            background: #050505; color: #fff; border: 1px solid #333;
+            padding: 7px 10px; font-size: 13px; min-width: 260px;
+        }
+        .toolbar button {
+            background: #f37021; color: #000; border: none; font-weight: 700;
+            padding: 10px 18px; cursor: pointer; text-transform: uppercase; letter-spacing: 0.5px;
+        }
+        .toolbar button.secondary { background: transparent; color: #fff; border: 1px solid #555; }
+
+        .sheet {
+            background: #fff; width: 10.1in; min-height: 7.4in; margin: 20px auto;
+            padding: 0.4in; box-shadow: 0 2px 12px rgba(0,0,0,0.18);
+            page-break-after: always; break-after: page;
+            display: flex; flex-direction: column; justify-content: space-between;
+        }
+        .sheet:last-child { page-break-after: auto; break-after: auto; }
+
+        .sheet-header {
+            display: flex; justify-content: space-between; align-items: flex-end;
+            border-bottom: 3px solid #111; padding-bottom: 10px; margin-bottom: 14px;
+        }
+        .brand { font-size: 11px; letter-spacing: 2px; text-transform: uppercase; color: #f37021; font-weight: 800; }
+        .sheet-header h1 { margin: 2px 0 0 0; font-size: 20px; text-transform: uppercase; }
+        .team-box { text-align: right; }
+        .team-box .meta { font-size: 10px; text-transform: uppercase; color: #555; letter-spacing: 1px; }
+        .team-box .team-name { font-size: 16px; font-weight: 800; text-transform: uppercase; }
+
+        table { width: 100%; border-collapse: collapse; font-size: 11px; }
+        th, td { border: 1px solid #222; padding: 8px 6px; text-align: center; }
+        th { background: #111; color: #fff; font-size: 9.5px; text-transform: uppercase; letter-spacing: 0.3px; }
+        th.outlet-col, td.outlet-col { text-align: left; width: 190px; }
+        td.outlet-col strong { display: block; font-size: 11.5px; }
+        td.outlet-col span { font-size: 9.5px; color: #555; }
+
+        .score { font-weight: 800; font-size: 12px; display: block; }
+        .dots { font-family: monospace; font-size: 10px; letter-spacing: 1px; display: block; margin-top: 2px; }
+        .r5 { background: #e8f5e9; }
+        .r4 { background: #f3f9f3; }
+        .r3 { background: #ffffff; }
+        .r2 { background: #fff8ee; }
+        .r1 { background: #fdecec; }
+
+        .legend {
+            margin-top: 14px; padding-top: 10px; border-top: 1px solid #999;
+            display: flex; justify-content: space-between; align-items: center; gap: 16px; font-size: 10.5px;
+        }
+        .legend-items { display: flex; flex-wrap: wrap; gap: 12px; }
+        .note { color: #333; max-width: 420px; text-align: right; line-height: 1.35; }
+
+        @page { size: landscape; margin: 0.35in; }
+        @media print {
+            body { background: #fff; }
+            .toolbar { display: none; }
+            .sheet {
+                width: 100%; min-height: 0; margin: 0; padding: 0.1in;
+                box-shadow: none;
+            }
+            * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+        }
+    </style>
+</head>
+<body>
+    <div class="toolbar">
+        <label>
+            Team Names (comma-separated)
+            <input type="text" id="teams-input" value="Alpha Capital, Beta Ventures, Gamma Holdings">
+        </label>
+        <label>
+            Session Label
+            <input type="text" id="session-input" value="In The Black — Live Market Session" style="min-width: 220px;">
+        </label>
+        <button id="btn-render" class="secondary">Update Sheets</button>
+        <button id="btn-print">Print All Sheets</button>
+    </div>
+
+    <div id="sheets-root"></div>
+
+    <script type="module">
+        import { SECTORS, OUTLETS, RATING_LABELS, escapeHtml } from './signals-data.js';
+
+        const SHORT_SECTOR = {
+            'Technology': 'Tech',
+            'Consumer Discretionary': 'Cons. Disc.',
+            'Consumer Staples': 'Cons. Staples',
+            'Financials': 'Financials',
+            'Healthcare': 'Healthcare',
+            'Energy': 'Energy',
+            'Transportation': 'Transport',
+            'Real Estate': 'Real Estate',
+            'Industrials': 'Industrials',
+            'Materials': 'Materials'
+        };
+
+        function dotsFor(rating) {
+            return '●'.repeat(rating) + '○'.repeat(5 - rating);
+        }
+
+        function renderSheets() {
+            const rawTeams = document.getElementById('teams-input').value;
+            const teams = rawTeams.split(',').map(t => t.trim()).filter(Boolean);
+            const sessionLabel = document.getElementById('session-input').value.trim() || 'In The Black';
+            const root = document.getElementById('sheets-root');
+
+            const headerCells = SECTORS.map(s => `<th>${escapeHtml(SHORT_SECTOR[s] || s)}</th>`).join('');
+            const rowsHTML = OUTLETS.map(outlet => {
+                const cells = SECTORS.map(sector => {
+                    const r = outlet.ratings[sector];
+                    return `<td class="r${r}"><span class="score">${r}/5</span><span class="dots">${dotsFor(r)}</span></td>`;
+                }).join('');
+                return `
+                    <tr>
+                        <td class="outlet-col"><strong>${escapeHtml(outlet.name)}</strong><span>${escapeHtml(outlet.beat)}</span></td>
+                        ${cells}
+                    </tr>
+                `;
+            }).join('');
+
+            const legendItems = Object.entries(RATING_LABELS)
+                .map(([num, label]) => `<span><strong>${num}</strong> ${escapeHtml(label)}</span>`)
+                .join('');
+
+            root.innerHTML = (teams.length ? teams : ['Team Sheet']).map((team, idx) => `
+                <section class="sheet">
+                    <div>
+                        <div class="sheet-header">
+                            <div>
+                                <div class="brand">In The Black • Desk Briefing</div>
+                                <h1>Source Track-Record Grid</h1>
+                            </div>
+                            <div class="team-box">
+                                <div class="meta">${escapeHtml(sessionLabel)} • Sheet ${idx + 1} of ${teams.length || 1}</div>
+                                <div class="team-name">${escapeHtml(team)}</div>
+                            </div>
+                        </div>
+
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th class="outlet-col">News Outlet</th>
+                                    ${headerCells}
+                                </tr>
+                            </thead>
+                            <tbody>${rowsHTML}</tbody>
+                        </table>
+                    </div>
+
+                    <div class="legend">
+                        <div class="legend-items"><strong>SCALE:</strong> ${legendItems}</div>
+                        <div class="note">
+                            <strong>Offline reference only.</strong> Historical ratings are not guarantees.
+                            Check the outlet's sector rating against live board movement before trading.
+                        </div>
+                    </div>
+                </section>
+            `).join('');
+        }
+
+        document.getElementById('btn-render').onclick = renderSheets;
+        document.getElementById('btn-print').onclick = () => window.print();
+        renderSheets();
+    </script>
+</body>
+</html>

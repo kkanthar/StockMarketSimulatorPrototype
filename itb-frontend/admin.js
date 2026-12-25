@@ -1,17 +1,27 @@
 import { db, getSession } from './firebase-config.js';
-import { collection, doc, onSnapshot, updateDoc, query, orderBy, limit, getDocs } from "https://www.gstatic.com/firebasejs/10.8.1/firebase-firestore.js";
+import {
+    collection, doc, onSnapshot, updateDoc, writeBatch,
+    query, orderBy, limit, getDocs, serverTimestamp
+} from "https://www.gstatic.com/firebasejs/10.8.1/firebase-firestore.js";
+import {
+    OUTLETS, SECTORS, INJECTION_OPTIONS, SIGNAL_TEMPLATES,
+    getReputabilityHint, buildPublicSignalPayload, buildAdminSignalPayload, escapeHtml
+} from './signals-data.js';
 
 const session = getSession();
 if (!session || session.role !== 'admin') window.location.href = "index.html";
 
 const INITIAL_CASH = 100000;
-const formatCurrency = (num) => num.toLocaleString('en-US', {style: 'currency', currency: 'USD'});
+const formatCurrency = (num) => num.toLocaleString('en-US', { style: 'currency', currency: 'USD' });
 
 let currentIsPaused = false;
 let currentSessionEnded = false;
+let currentDay = 1;
+let publicSignalsMap = new Map();
+let adminSignalsMap = new Map();
 
 // Default stocks for resetting the market state
-const baseStocks = [ 
+const baseStocks = [
     // 1. TECHNOLOGY (Base Vol: 1.80 -> 0.08 | Base Trend: +0.08 -> 0.002)
     {
         ticker: "SKY",
@@ -583,27 +593,34 @@ const baseStocks = [
     }
 ];
 
+function setSignalStatus(message, isError = false) {
+    const el = document.getElementById('signal-status-msg');
+    if (!el) return;
+    el.innerText = message;
+    el.className = `font-mono ${isError ? 'text-red' : 'text-green'}`;
+}
+
 // 1. Leaderboard Logic
 onSnapshot(collection(db, "teams"), (snap) => {
     let teams = [];
-    snap.forEach(doc => {
-        const data = doc.data();
+    snap.forEach(teamDoc => {
+        const data = teamDoc.data();
         if (data.role !== 'team') return;
-        
+
         const currentVal = data.netWorth || INITIAL_CASH;
         const longTerm = (currentVal - INITIAL_CASH) / INITIAL_CASH;
-        
+
         const hist = data.history || [INITIAL_CASH];
         const shortTermHistIndex = Math.max(0, hist.length - 6);
         const pastVal = hist[shortTermHistIndex];
         const shortTerm = (currentVal - pastVal) / pastVal;
-        
+
         const combinedScore = (longTerm * 0.7) + (shortTerm * 0.3);
         teams.push({ name: data.name, currentVal, shortTerm, longTerm, score: combinedScore });
     });
 
     teams.sort((a, b) => b.score - a.score);
-    
+
     const tbody = document.querySelector('#leaderboard-table tbody');
     const finalTbody = document.querySelector('#final-leaderboard-table tbody');
     tbody.innerHTML = '';
@@ -613,34 +630,38 @@ onSnapshot(collection(db, "teams"), (snap) => {
         const stColor = r.shortTerm >= 0 ? 'text-green' : 'text-red';
         const ltColor = r.longTerm >= 0 ? 'text-green' : 'text-red';
         const highlight = idx === 0 ? 'color: var(--bbg-orange); font-weight: bold;' : '';
-        
+
         const rowHTML = `
             <tr>
                 <td class="font-mono" style="${highlight}">${idx + 1}</td>
-                <td style="text-transform: uppercase; ${highlight}">${r.name}</td>
+                <td style="text-transform: uppercase; ${highlight}">${escapeHtml(r.name)}</td>
                 <td class="font-mono" style="${highlight}">${formatCurrency(r.currentVal)}</td>
-                <td class="font-mono ${stColor}">${(r.shortTerm*100).toFixed(2)}%</td>
-                <td class="font-mono ${ltColor}">${(r.longTerm*100).toFixed(2)}%</td>
-                <td class="font-mono" style="color: var(--bbg-text-muted);">${(r.score*100).toFixed(3)}</td>
+                <td class="font-mono ${stColor}">${(r.shortTerm * 100).toFixed(2)}%</td>
+                <td class="font-mono ${ltColor}">${(r.longTerm * 100).toFixed(2)}%</td>
+                <td class="font-mono" style="color: var(--bbg-text-muted);">${(r.score * 100).toFixed(3)}</td>
             </tr>`;
-            
+
         tbody.innerHTML += rowHTML;
-        finalTbody.innerHTML += rowHTML; 
+        finalTbody.innerHTML += rowHTML;
     });
 });
 
 // 2. Market State & Control Listener
 onSnapshot(doc(db, "market_state", "global"), (snap) => {
     const data = snap.data();
-    if(!data) return;
-    
+    if (!data) return;
+
+    currentDay = Number.isFinite(Number(data.day)) ? Number(data.day) : 1;
+    const dayEl = document.getElementById('admin-day');
+    if (dayEl) dayEl.innerText = currentDay;
+
     document.getElementById('active-injection').innerText = (data.activeInjection && data.injectionTicksLeft > 0)
-        ? `${data.activeInjection.replace(/_/g, ' ').toUpperCase()} (${data.injectionTicksLeft} Ticks)` 
+        ? `${data.activeInjection.replace(/_/g, ' ').toUpperCase()} (${data.injectionTicksLeft} Ticks)`
         : 'NONE';
 
     currentIsPaused = !!data.isPaused;
     currentSessionEnded = !!data.sessionEnded;
-    
+
     const btnPause = document.getElementById('btn-pause');
     const btnEnd = document.getElementById('btn-end');
 
@@ -652,7 +673,7 @@ onSnapshot(doc(db, "market_state", "global"), (snap) => {
         document.getElementById('final-screen').classList.remove('show');
         btnPause.disabled = false;
         btnEnd.disabled = false;
-        
+
         if (currentIsPaused) {
             btnPause.innerText = "RESUME MARKET";
             btnPause.style.borderLeftColor = "var(--bbg-green)";
@@ -661,27 +682,261 @@ onSnapshot(doc(db, "market_state", "global"), (snap) => {
             btnPause.style.borderLeftColor = "var(--bbg-orange)";
         }
     }
+
+    // Re-render only the visual DUE badge; never triggers anything automatically.
+    renderSignalsLedger();
 });
 
 // 3. Transaction Feed
 const logQuery = query(collection(db, "transaction_log"), orderBy("timestamp", "desc"), limit(10));
 onSnapshot(logQuery, (snap) => {
     const feedBody = document.getElementById('action-feed');
-    feedBody.innerHTML = ''; 
-    snap.forEach(doc => {
-        const tx = doc.data();
+    feedBody.innerHTML = '';
+    snap.forEach(logDoc => {
+        const tx = logDoc.data();
         const color = tx.action === 'BUY' ? 'text-green' : 'text-red';
         feedBody.innerHTML += `
             <div class="feed-item">
-                <span style="color:var(--bbg-text-muted)">[TICK]</span> <strong>${tx.teamId}</strong> 
-                <span class="${color}">${tx.action}</span> ${tx.shares} ${tx.ticker} @ ${formatCurrency(tx.price)}
+                <span style="color:var(--bbg-text-muted)">[TICK]</span> <strong>${escapeHtml(tx.teamId)}</strong>
+                <span class="${color}">${escapeHtml(tx.action)}</span> ${escapeHtml(tx.shares)} ${escapeHtml(tx.ticker)} @ ${formatCurrency(tx.price)}
             </div>`;
     });
 });
 
-// 4. Admin Actions
+// 4. Signal Dispatch UI Setup
+function initSignalControls() {
+    const outletSel = document.getElementById('sig-outlet');
+    const sectorSel = document.getElementById('sig-sector');
+    const tplSel = document.getElementById('sig-template');
+    const injSel = document.getElementById('sig-injection');
+
+    outletSel.innerHTML = OUTLETS.map(o => `<option value="${escapeHtml(o.id)}">${escapeHtml(o.name)}</option>`).join('');
+    sectorSel.innerHTML = SECTORS.map(s => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`).join('');
+    injSel.innerHTML = `<option value="">— None —</option>` +
+        INJECTION_OPTIONS.map(o => `<option value="${escapeHtml(o.key)}">${escapeHtml(o.label)}</option>`).join('');
+
+    tplSel.innerHTML = `<option value="">— Custom text —</option>` +
+        SIGNAL_TEMPLATES.map(t => {
+            const strengthLabel = t.strength === 'early_sign' ? 'Early Sign' : 'Rumor';
+            return `<option value="${escapeHtml(t.id)}">[${escapeHtml(t.sector)} · ${strengthLabel}] ${escapeHtml(t.headline)}</option>`;
+        }).join('');
+
+    const refreshHint = () => {
+        const hint = getReputabilityHint(outletSel.value, sectorSel.value);
+        const box = document.getElementById('sig-reputability-hint');
+        if (!hint) {
+            box.innerText = 'Select an outlet and sector to view its track-record rating.';
+            return;
+        }
+        box.innerHTML = `<strong>ADMIN HINT — SECTOR RATING: ${hint.rating}/5 (${escapeHtml(hint.label.toUpperCase())})</strong> • ${escapeHtml(hint.expectation)}`;
+    };
+
+    outletSel.addEventListener('change', refreshHint);
+    sectorSel.addEventListener('change', refreshHint);
+    tplSel.addEventListener('change', () => {
+        const tpl = SIGNAL_TEMPLATES.find(t => t.id === tplSel.value);
+        if (!tpl) return;
+        sectorSel.value = tpl.sector;
+        document.getElementById('sig-headline').value = tpl.headline;
+        document.getElementById('sig-body').value = tpl.body;
+        document.getElementById('sig-tag').value = tpl.strength === 'early_sign' ? 'EARLY SIGN' : 'RUMOR';
+        injSel.value = tpl.suggestedInjection || '';
+        refreshHint();
+    });
+
+    document.getElementById('btn-publish-signal').addEventListener('click', publishSignal);
+    document.getElementById('signals-ledger-body').addEventListener('click', handleLedgerAction);
+    refreshHint();
+}
+
+async function publishSignal() {
+    if (currentSessionEnded) return setSignalStatus('Session has ended — cannot publish signals.', true);
+
+    try {
+        const publicPayload = buildPublicSignalPayload({
+            outletId: document.getElementById('sig-outlet').value,
+            sector: document.getElementById('sig-sector').value,
+            headline: document.getElementById('sig-headline').value,
+            body: document.getElementById('sig-body').value,
+            tag: document.getElementById('sig-tag').value,
+            day: currentDay
+        });
+
+        const adminPayload = buildAdminSignalPayload({
+            intendedStatus: document.getElementById('sig-intended').value,
+            linkedInjection: document.getElementById('sig-injection').value,
+            scheduledDay: document.getElementById('sig-scheduled-day').value,
+            notes: document.getElementById('sig-notes').value
+        });
+
+        const signalRef = doc(collection(db, 'signals'));
+        const adminRef = doc(db, 'signal_admin', signalRef.id);
+        const batch = writeBatch(db);
+        batch.set(signalRef, { ...publicPayload, publishedAt: serverTimestamp() });
+        batch.set(adminRef, { ...adminPayload, createdAt: serverTimestamp() });
+        await batch.commit();
+
+        document.getElementById('sig-headline').value = '';
+        document.getElementById('sig-body').value = '';
+        document.getElementById('sig-scheduled-day').value = '';
+        document.getElementById('sig-notes').value = '';
+        document.getElementById('sig-template').value = '';
+        setSignalStatus(`Published to projector (${publicPayload.outletName} · ${publicPayload.sector}).`);
+    } catch (e) {
+        console.error('Publish signal failed', e);
+        setSignalStatus(`Publish failed: ${e.message}`, true);
+    }
+}
+
+// 5. Signal Listeners & Ledger Rendering
+onSnapshot(query(collection(db, 'signals'), orderBy('publishedAt', 'desc'), limit(50)), (snap) => {
+    publicSignalsMap = new Map();
+    snap.forEach(s => publicSignalsMap.set(s.id, { id: s.id, ...s.data() }));
+    renderSignalsLedger();
+}, (err) => {
+    console.error('Signals listener failed', err);
+    setSignalStatus('Error loading published signals (check Firestore rules/index).', true);
+});
+
+onSnapshot(collection(db, 'signal_admin'), (snap) => {
+    adminSignalsMap = new Map();
+    snap.forEach(s => adminSignalsMap.set(s.id, s.data()));
+    renderSignalsLedger();
+}, (err) => {
+    console.error('signal_admin listener failed', err);
+    setSignalStatus('Error loading admin truth ledger (check Firestore rules).', true);
+});
+
+function renderSignalsLedger() {
+    const tbody = document.getElementById('signals-ledger-body');
+    if (!tbody) return;
+
+    const rows = Array.from(publicSignalsMap.values());
+    if (!rows.length) {
+        tbody.innerHTML = '<tr><td colspan="8" style="color: var(--bbg-text-muted);">No signals published yet.</td></tr>';
+        return;
+    }
+
+    tbody.innerHTML = rows.map(pub => {
+        const meta = adminSignalsMap.get(pub.id) || { intendedStatus: 'undecided', linkedInjection: null, scheduledDay: null, notes: '', outcome: 'pending' };
+        const hint = getReputabilityHint(pub.outletId, pub.sector);
+        const ratingText = hint ? `${hint.rating}/5` : '?';
+        const isPending = (meta.outcome || 'pending') === 'pending';
+        const isDue = isPending && meta.scheduledDay !== null && currentDay >= meta.scheduledDay;
+
+        const injectionSelectHTML = `
+            <select data-role="inj-select" data-signal-id="${escapeHtml(pub.id)}" ${currentSessionEnded ? 'disabled' : ''}>
+                <option value="">— Pick injection —</option>
+                ${INJECTION_OPTIONS.map(opt =>
+                    `<option value="${escapeHtml(opt.key)}" ${meta.linkedInjection === opt.key ? 'selected' : ''}>${escapeHtml(opt.label)}</option>`
+                ).join('')}
+            </select>
+        `;
+
+        return `
+            <tr>
+                <td class="font-mono">${escapeHtml(pub.day)}</td>
+                <td>${escapeHtml(pub.outletName)} <span class="font-mono text-orange">(${escapeHtml(ratingText)})</span></td>
+                <td>${escapeHtml(pub.sector)}</td>
+                <td>
+                    <strong>${escapeHtml(pub.headline)}</strong>
+                    ${meta.notes ? `<div style="color: var(--bbg-text-muted); font-size: 0.75rem; margin-top: 3px;">Note: ${escapeHtml(meta.notes)}</div>` : ''}
+                </td>
+                <td><span class="pill pill-${escapeHtml(meta.intendedStatus)}">${escapeHtml(meta.intendedStatus)}</span></td>
+                <td class="font-mono">
+                    ${meta.scheduledDay !== null ? `Day ${escapeHtml(meta.scheduledDay)}` : '—'}
+                    ${isDue ? '<span class="pill pill-due">DUE</span>' : ''}
+                </td>
+                <td class="font-mono" style="text-transform: uppercase;">${escapeHtml(meta.outcome || 'pending')}</td>
+                <td>
+                    <div class="ledger-actions">
+                        ${injectionSelectHTML}
+                        <div class="ledger-btn-row">
+                            <button class="btn-sm trigger" data-action="trigger" data-signal-id="${escapeHtml(pub.id)}" ${currentSessionEnded ? 'disabled' : ''}>Trigger</button>
+                            <button class="btn-sm dud" data-action="dud" data-signal-id="${escapeHtml(pub.id)}">Dud</button>
+                            <button class="btn-sm del" data-action="delete" data-signal-id="${escapeHtml(pub.id)}">Del</button>
+                        </div>
+                    </div>
+                </td>
+            </tr>
+        `;
+    }).join('');
+}
+
+async function handleLedgerAction(event) {
+    const btn = event.target.closest('button[data-action]');
+    if (!btn) return;
+    const action = btn.dataset.action;
+    const signalId = btn.dataset.signalId;
+    if (!signalId) return;
+
+    if (action === 'trigger') {
+        if (currentSessionEnded) return;
+        const rowSelect = document.querySelector(`select[data-role="inj-select"][data-signal-id="${CSS.escape(signalId)}"]`);
+        const chosenInjection = rowSelect ? rowSelect.value : '';
+        if (!chosenInjection) return setSignalStatus('Pick an injection on that row before clicking Trigger.', true);
+
+        const meta = adminSignalsMap.get(signalId) || {};
+        const outcome = meta.intendedStatus === 'misleading' ? 'misleading' : 'triggered';
+        await window.triggerSignalInjection(signalId, chosenInjection, outcome);
+    } else if (action === 'dud') {
+        try {
+            await updateDoc(doc(db, 'signal_admin', signalId), {
+                outcome: 'dud',
+                resolvedAt: serverTimestamp()
+            });
+            setSignalStatus('Signal marked as dud (no injection triggered).');
+        } catch (e) {
+            console.error('Mark dud failed', e);
+            setSignalStatus(`Failed to mark dud: ${e.message}`, true);
+        }
+    } else if (action === 'delete') {
+        try {
+            const batch = writeBatch(db);
+            batch.delete(doc(db, 'signals', signalId));
+            batch.delete(doc(db, 'signal_admin', signalId));
+            await batch.commit();
+            setSignalStatus('Signal removed from projector and ledger.');
+        } catch (e) {
+            console.error('Delete signal failed', e);
+            setSignalStatus(`Delete failed: ${e.message}`, true);
+        }
+    }
+}
+
+window.triggerSignalInjection = async (signalId, injectionKey, outcome = 'triggered') => {
+    if (currentSessionEnded) return;
+    try {
+        await window.triggerInjection(injectionKey);
+        await updateDoc(doc(db, 'signal_admin', signalId), {
+            linkedInjection: injectionKey,
+            outcome,
+            resolvedAt: serverTimestamp()
+        });
+        setSignalStatus(`Manually triggered ${injectionKey.replace(/_/g, ' ').toUpperCase()}.`);
+    } catch (e) {
+        console.error('Signal follow-through trigger failed', e);
+        setSignalStatus(`Trigger failed: ${e.message}`, true);
+    }
+};
+
+async function clearCollectionInBatches(colName) {
+    const snap = await getDocs(collection(db, colName));
+    const docs = snap.docs;
+    for (let i = 0; i < docs.length; i += 400) {
+        const batch = writeBatch(db);
+        docs.slice(i, i + 400).forEach(d => batch.delete(d.ref));
+        await batch.commit();
+    }
+}
+
+// 6. Existing Admin Actions
 window.openNewsFeed = () => {
     window.open('news-feed.html', '_blank');
+};
+
+window.openReputabilitySheets = () => {
+    window.open('reputability-sheet.html', '_blank');
 };
 
 window.triggerInjection = async (type) => {
@@ -691,7 +946,7 @@ window.triggerInjection = async (type) => {
             activeInjection: type,
             injectionTicksLeft: 10
         });
-    } catch(e) { console.error("Injection failed", e); }
+    } catch (e) { console.error("Injection failed", e); }
 };
 
 window.togglePause = async () => {
@@ -700,7 +955,7 @@ window.togglePause = async () => {
         await updateDoc(doc(db, "market_state", "global"), {
             isPaused: !currentIsPaused
         });
-    } catch(e) { console.error("Pause failed", e); }
+    } catch (e) { console.error("Pause failed", e); }
 };
 
 window.endSession = async () => {
@@ -708,16 +963,14 @@ window.endSession = async () => {
     try {
         await updateDoc(doc(db, "market_state", "global"), {
             sessionEnded: true,
-            isPaused: true 
+            isPaused: true
         });
-    } catch(e) { console.error("End session failed", e); }
+    } catch (e) { console.error("End session failed", e); }
 };
 
-// NEW: Reset Session Logic
 window.resetSession = async () => {
-    if (!confirm("WARNING: This will wipe all team portfolios, reset the market to Day 1, and resume trading. Are you sure?")) return;
+    if (!confirm("WARNING: This will wipe all team portfolios, clear all signals, reset the market to Day 1, and resume trading. Are you sure?")) return;
     try {
-        // 1. Reset Global Market State
         await updateDoc(doc(db, "market_state", "global"), {
             isPaused: false,
             sessionEnded: false,
@@ -727,12 +980,12 @@ window.resetSession = async () => {
             stocks: baseStocks.map(s => ({ ...s, prevPrice: s.price }))
         });
 
-        // 2. Wipes and resets all teams' data
         const teamsSnap = await getDocs(collection(db, "teams"));
-        teamsSnap.forEach(async (teamDoc) => {
+        const teamBatch = writeBatch(db);
+        teamsSnap.forEach((teamDoc) => {
             const data = teamDoc.data();
             if (data.role === 'team') {
-                await updateDoc(teamDoc.ref, {
+                teamBatch.update(teamDoc.ref, {
                     cash: INITIAL_CASH,
                     holdings: {},
                     netWorth: INITIAL_CASH,
@@ -740,6 +993,15 @@ window.resetSession = async () => {
                 });
             }
         });
+        await teamBatch.commit();
 
-    } catch(e) { console.error("Reset failed", e); }
+        await clearCollectionInBatches('signals');
+        await clearCollectionInBatches('signal_admin');
+        setSignalStatus('Session reset — all signals cleared.');
+    } catch (e) {
+        console.error("Reset failed", e);
+        setSignalStatus(`Reset failed: ${e.message}`, true);
+    }
 };
+
+initSignalControls();

@@ -28,6 +28,16 @@
         .holding-card { border: 1px solid var(--bbg-border); background: var(--bbg-bg); margin-bottom: 15px; padding: 15px; }
         .holding-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; font-size: 0.85rem; margin-bottom: 10px; }
         .holding-grid .label { color: var(--bbg-text-muted); text-transform: uppercase; font-size: 0.75rem; margin-bottom: 3px; }
+        .sector-tag {
+            display: inline-block; margin-left: 6px; padding: 1px 5px;
+            border: 1px solid var(--bbg-border); color: var(--bbg-text-muted);
+            font-size: 0.65rem; font-weight: 600; text-transform: uppercase;
+            letter-spacing: 0.4px; vertical-align: middle; line-height: 1.3;
+        }
+        .holding-asset-name {
+            color: var(--bbg-text-muted); font-size: 0.72rem;
+            font-weight: normal; margin-top: 2px;
+        }
         
         table { width: 100%; border-collapse: collapse; margin-top: 10px; }
         th, td { text-align: right; padding: 8px 10px; border-bottom: 1px solid var(--bbg-border); font-size: 0.85rem; }
@@ -72,7 +82,7 @@
             
             <div class="panel" style="margin-bottom: 20px;">
                 <h3>OVERALL PORTFOLIO PERFORMANCE</h3>
-                <div id="portfolio-chart" style="width: 100%; height: 350px;"></div>
+                <div id="portfolio-chart" style="width: 100%; height: 420px;"></div>
             </div>
 
             <div class="panel">

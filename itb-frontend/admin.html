@@ -36,13 +36,18 @@
 
         /* Signal Dispatch & Truth Ledger */
         .signal-section { margin-top: 15px; }
+        .signal-intro { color: var(--bbg-text-muted); font-size: 0.85rem; margin: 4px 0 14px 0; line-height: 1.4; }
+        .signal-primary-grid {
+            display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 10px;
+        }
         .signal-form-grid {
-            display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 10px;
+            display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 10px;
         }
         .field { display: flex; flex-direction: column; gap: 4px; }
         .field.full { grid-column: 1 / -1; }
         .field.span2 { grid-column: span 2; }
         .field label { font-size: 0.72rem; color: var(--bbg-text-muted); text-transform: uppercase; letter-spacing: 0.4px; }
+        .field-help { font-size: 0.74rem; color: var(--bbg-text-muted); line-height: 1.3; }
         input, select, textarea {
             background: var(--bbg-bg); border: 1px solid var(--bbg-border); color: var(--bbg-text-main);
             padding: 8px 10px; font-size: 0.9rem; width: 100%;
@@ -52,6 +57,21 @@
             border: 1px solid var(--bbg-border); border-left: 4px solid var(--bbg-orange);
             background: var(--bbg-bg); padding: 10px 12px; margin: 10px 0; font-size: 0.85rem;
         }
+
+        /* Collapsible Advanced Settings */
+        .advanced-panel {
+            border: 1px solid var(--bbg-border); background: var(--bbg-bg);
+            margin: 12px 0; padding: 0 12px;
+        }
+        .advanced-panel summary {
+            cursor: pointer; padding: 10px 0; font-size: 0.78rem; font-weight: bold;
+            text-transform: uppercase; letter-spacing: 0.5px; color: var(--bbg-orange);
+            user-select: none;
+        }
+        .advanced-panel summary:hover { filter: brightness(1.15); }
+        .advanced-body { padding: 0 0 12px 0; border-top: 1px solid var(--bbg-border); }
+        .advanced-desc { color: var(--bbg-text-muted); font-size: 0.78rem; margin: 10px 0 4px 0; line-height: 1.4; }
+
         .btn-publish {
             background: var(--bbg-orange); color: #000; border: none; text-align: center;
             padding: 12px; font-size: 0.95rem; letter-spacing: 0.6px;
@@ -93,7 +113,7 @@
         .btn-reset:hover { background: var(--bbg-red); color: white; }
 
         @media (max-width: 960px) {
-            .grid, .signal-form-grid { grid-template-columns: 1fr; }
+            .grid, .signal-primary-grid, .signal-form-grid { grid-template-columns: 1fr; }
             .field.span2 { grid-column: auto; }
         }
     </style>
@@ -159,65 +179,89 @@
 
     <div class="panel signal-section">
         <h3 style="margin-top: 0; color: var(--bbg-orange);">SIGNAL DISPATCH (NEVER AUTO-TRIGGERS INJECTIONS)</h3>
-        <div class="signal-form-grid">
+        <p class="signal-intro">
+            Market coverage updates automatically on the projector. To publish a guided story right now, pick an outlet, a sector, and a story hint below — no writing needed.
+        </p>
+
+        <div class="signal-primary-grid">
             <div class="field">
                 <label for="sig-outlet">Outlet</label>
                 <select id="sig-outlet"></select>
+                <span class="field-help">The news source shown on the projector card.</span>
             </div>
             <div class="field">
-                <label for="sig-sector">Sector</label>
+                <label for="sig-sector">Sector Impact</label>
                 <select id="sig-sector"></select>
+                <span class="field-help">Which part of the market the story focuses on.</span>
             </div>
             <div class="field">
-                <label for="sig-template">Prepared Template (Optional)</label>
-                <select id="sig-template"></select>
-            </div>
-
-            <div class="field span2">
-                <label for="sig-headline">Headline (shown on projector)</label>
-                <input type="text" id="sig-headline" placeholder="Subtle early sign or rumor headline...">
-            </div>
-            <div class="field">
-                <label for="sig-tag">Card Tag</label>
-                <select id="sig-tag">
-                    <option value="RUMOR">RUMOR</option>
-                    <option value="EARLY SIGN">EARLY SIGN</option>
-                    <option value="DESK NOTE">DESK NOTE</option>
-                    <option value="CHANNEL CHECK">CHANNEL CHECK</option>
-                </select>
-            </div>
-
-            <div class="field full">
-                <label for="sig-body">Body Copy (shown on projector)</label>
-                <textarea id="sig-body" placeholder="Indirect phrasing — never announce certainty or mention truth status."></textarea>
-            </div>
-
-            <div class="field">
-                <label for="sig-intended">Admin Truth Status (Admin-Only)</label>
-                <select id="sig-intended">
-                    <option value="undecided">Undecided</option>
-                    <option value="real">Real (Plan to Trigger)</option>
-                    <option value="dud">Dud (False Alarm)</option>
-                    <option value="misleading">Misleading (Pair w/ Other Event)</option>
-                </select>
-            </div>
-            <div class="field">
-                <label for="sig-injection">Linked Injection (Manual Only)</label>
-                <select id="sig-injection"></select>
-            </div>
-            <div class="field">
-                <label for="sig-scheduled-day">Target Day Reminder (Optional, Manual)</label>
-                <input type="number" id="sig-scheduled-day" min="1" placeholder="e.g. 25 (flags DUE only)">
-            </div>
-
-            <div class="field full">
-                <label for="sig-notes">Admin Notes (Admin-Only)</label>
-                <input type="text" id="sig-notes" placeholder="Optional private reminder...">
+                <label for="sig-target-hint">Target Hint</label>
+                <select id="sig-target-hint"></select>
+                <span class="field-help">Guides the angle of the generated story without starting any market event.</span>
             </div>
         </div>
 
         <div id="sig-reputability-hint" class="hint-box"></div>
-        <button id="btn-publish-signal" class="btn-publish">PUBLISH SIGNAL TO PROJECTOR</button>
+
+        <details id="sig-advanced" class="advanced-panel">
+            <summary>Advanced Settings (Optional Overrides)</summary>
+            <div class="advanced-body">
+                <p class="advanced-desc">
+                    Optional overrides only. Leave Headline and Body blank to let the generator write the story automatically from your three selections above. Closing this section keeps your current entries.
+                </p>
+                <div class="signal-form-grid">
+                    <div class="field full">
+                        <label for="sig-template">Prepared Template (Optional)</label>
+                        <select id="sig-template"></select>
+                    </div>
+
+                    <div class="field span2">
+                        <label for="sig-headline">Headline Override (shown on projector)</label>
+                        <input type="text" id="sig-headline" placeholder="Leave blank to generate automatically...">
+                    </div>
+                    <div class="field">
+                        <label for="sig-tag">Card Tag Override</label>
+                        <select id="sig-tag">
+                            <option value="">Auto (match generated story)</option>
+                            <option value="RUMOR">RUMOR</option>
+                            <option value="EARLY SIGN">EARLY SIGN</option>
+                            <option value="DESK NOTE">DESK NOTE</option>
+                            <option value="CHANNEL CHECK">CHANNEL CHECK</option>
+                        </select>
+                    </div>
+
+                    <div class="field full">
+                        <label for="sig-body">Body Copy Override (shown on projector)</label>
+                        <textarea id="sig-body" placeholder="Leave blank to generate automatically — keep phrasing indirect and never mention truth status."></textarea>
+                    </div>
+
+                    <div class="field">
+                        <label for="sig-intended">Admin Truth Status (Admin-Only)</label>
+                        <select id="sig-intended">
+                            <option value="undecided">Undecided</option>
+                            <option value="real">Real (Plan to Trigger)</option>
+                            <option value="dud">Dud (False Alarm)</option>
+                            <option value="misleading">Misleading (Pair w/ Other Event)</option>
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label for="sig-injection">Linked Injection (Manual Only)</label>
+                        <select id="sig-injection"></select>
+                    </div>
+                    <div class="field">
+                        <label for="sig-scheduled-day">Target Day Reminder (Optional, Manual)</label>
+                        <input type="number" id="sig-scheduled-day" min="1" placeholder="e.g. 25 (flags DUE only)">
+                    </div>
+
+                    <div class="field full">
+                        <label for="sig-notes">Admin Notes (Admin-Only)</label>
+                        <input type="text" id="sig-notes" placeholder="Optional private reminder...">
+                    </div>
+                </div>
+            </div>
+        </details>
+
+        <button id="btn-publish-signal" class="btn-publish">PUBLISH NEWS STORY</button>
         <div id="signal-status-msg" class="font-mono"></div>
 
         <h3 style="margin: 22px 0 8px 0; color: var(--bbg-text-muted);">PUBLISHED SIGNALS & TRUTH LEDGER (ADMIN-ONLY)</h3>

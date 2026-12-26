@@ -4,8 +4,8 @@ import {
     query, orderBy, limit, getDocs, serverTimestamp
 } from "https://www.gstatic.com/firebasejs/10.8.1/firebase-firestore.js";
 import {
-    OUTLETS, SECTORS, INJECTION_OPTIONS, SIGNAL_TEMPLATES,
-    getReputabilityHint, buildPublicSignalPayload, buildAdminSignalPayload, escapeHtml
+    OUTLETS, SECTORS, INJECTION_OPTIONS, TARGET_HINT_OPTIONS, SIGNAL_TEMPLATES,
+    getReputabilityHint, buildSignalDispatchRecords, buildResetState, escapeHtml
 } from './signals-data.js';
 
 const session = getSession();
@@ -17,6 +17,14 @@ const formatCurrency = (num) => num.toLocaleString('en-US', { style: 'currency',
 let currentIsPaused = false;
 let currentSessionEnded = false;
 let currentDay = 1;
+let currentMarketState = {
+    day: 1,
+    isPaused: false,
+    sessionEnded: false,
+    activeInjection: null,
+    injectionTicksLeft: 0,
+    stocks: []
+};
 let publicSignalsMap = new Map();
 let adminSignalsMap = new Map();
 
@@ -600,6 +608,23 @@ function setSignalStatus(message, isError = false) {
     el.className = `font-mono ${isError ? 'text-red' : 'text-green'}`;
 }
 
+/**
+ * Groups TARGET_HINT_OPTIONS into <optgroup> markup for plain-language selection.
+ */
+function buildTargetHintOptionsHTML() {
+    const groups = new Map();
+    TARGET_HINT_OPTIONS.forEach(opt => {
+        if (!groups.has(opt.group)) groups.set(opt.group, []);
+        groups.get(opt.group).push(opt);
+    });
+    return Array.from(groups.entries()).map(([groupName, items]) => {
+        const optsHTML = items
+            .map(item => `<option value="${escapeHtml(item.key)}">${escapeHtml(item.label)}</option>`)
+            .join('');
+        return `<optgroup label="${escapeHtml(groupName)}">${optsHTML}</optgroup>`;
+    }).join('');
+}
+
 // 1. Leaderboard Logic
 onSnapshot(collection(db, "teams"), (snap) => {
     let teams = [];
@@ -652,6 +677,12 @@ onSnapshot(doc(db, "market_state", "global"), (snap) => {
     if (!data) return;
 
     currentDay = Number.isFinite(Number(data.day)) ? Number(data.day) : 1;
+    currentMarketState = {
+        ...data,
+        day: currentDay,
+        stocks: Array.isArray(data.stocks) ? data.stocks : []
+    };
+
     const dayEl = document.getElementById('admin-day');
     if (dayEl) dayEl.innerText = currentDay;
 
@@ -664,15 +695,18 @@ onSnapshot(doc(db, "market_state", "global"), (snap) => {
 
     const btnPause = document.getElementById('btn-pause');
     const btnEnd = document.getElementById('btn-end');
+    const btnPublish = document.getElementById('btn-publish-signal');
 
     if (currentSessionEnded) {
         document.getElementById('final-screen').classList.add('show');
         btnPause.disabled = true;
         btnEnd.disabled = true;
+        if (btnPublish) btnPublish.disabled = true;
     } else {
         document.getElementById('final-screen').classList.remove('show');
         btnPause.disabled = false;
         btnEnd.disabled = false;
+        if (btnPublish) btnPublish.disabled = false;
 
         if (currentIsPaused) {
             btnPause.innerText = "RESUME MARKET";
@@ -707,15 +741,17 @@ onSnapshot(logQuery, (snap) => {
 function initSignalControls() {
     const outletSel = document.getElementById('sig-outlet');
     const sectorSel = document.getElementById('sig-sector');
+    const hintSel = document.getElementById('sig-target-hint');
     const tplSel = document.getElementById('sig-template');
     const injSel = document.getElementById('sig-injection');
 
     outletSel.innerHTML = OUTLETS.map(o => `<option value="${escapeHtml(o.id)}">${escapeHtml(o.name)}</option>`).join('');
     sectorSel.innerHTML = SECTORS.map(s => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`).join('');
+    hintSel.innerHTML = buildTargetHintOptionsHTML();
     injSel.innerHTML = `<option value="">— None —</option>` +
         INJECTION_OPTIONS.map(o => `<option value="${escapeHtml(o.key)}">${escapeHtml(o.label)}</option>`).join('');
 
-    tplSel.innerHTML = `<option value="">— Custom text —</option>` +
+    tplSel.innerHTML = `<option value="">— Auto-generate from selections above —</option>` +
         SIGNAL_TEMPLATES.map(t => {
             const strengthLabel = t.strength === 'early_sign' ? 'Early Sign' : 'Rumor';
             return `<option value="${escapeHtml(t.id)}">[${escapeHtml(t.sector)} · ${strengthLabel}] ${escapeHtml(t.headline)}</option>`;
@@ -737,6 +773,7 @@ function initSignalControls() {
         const tpl = SIGNAL_TEMPLATES.find(t => t.id === tplSel.value);
         if (!tpl) return;
         sectorSel.value = tpl.sector;
+        hintSel.value = tpl.suggestedInjection || (tpl.id.startsWith('ai_pullback_') ? 'ai_pullback' : tpl.strength);
         document.getElementById('sig-headline').value = tpl.headline;
         document.getElementById('sig-body').value = tpl.body;
         document.getElementById('sig-tag').value = tpl.strength === 'early_sign' ? 'EARLY SIGN' : 'RUMOR';
@@ -749,24 +786,34 @@ function initSignalControls() {
     refreshHint();
 }
 
+/**
+ * Generates or applies overrides for a signal and writes the linked public
+ * (`signals`) and admin-only (`signal_admin`) documents in one Firestore batch.
+ * Never triggers any market injection.
+ */
 async function publishSignal() {
-    if (currentSessionEnded) return setSignalStatus('Session has ended — cannot publish signals.', true);
+    if (currentSessionEnded) {
+        return setSignalStatus('Session has ended — cannot publish signals.', true);
+    }
 
     try {
-        const publicPayload = buildPublicSignalPayload({
-            outletId: document.getElementById('sig-outlet').value,
-            sector: document.getElementById('sig-sector').value,
-            headline: document.getElementById('sig-headline').value,
-            body: document.getElementById('sig-body').value,
-            tag: document.getElementById('sig-tag').value,
-            day: currentDay
-        });
-
-        const adminPayload = buildAdminSignalPayload({
-            intendedStatus: document.getElementById('sig-intended').value,
-            linkedInjection: document.getElementById('sig-injection').value,
-            scheduledDay: document.getElementById('sig-scheduled-day').value,
-            notes: document.getElementById('sig-notes').value
+        const { publicPayload, adminPayload, source } = buildSignalDispatchRecords({
+            primary: {
+                outletId: document.getElementById('sig-outlet').value,
+                sector: document.getElementById('sig-sector').value,
+                targetHint: document.getElementById('sig-target-hint').value
+            },
+            overrides: {
+                headline: document.getElementById('sig-headline').value,
+                body: document.getElementById('sig-body').value,
+                tag: document.getElementById('sig-tag').value,
+                intendedStatus: document.getElementById('sig-intended').value,
+                linkedInjection: document.getElementById('sig-injection').value,
+                scheduledDay: document.getElementById('sig-scheduled-day').value,
+                notes: document.getElementById('sig-notes').value
+            },
+            marketState: currentMarketState,
+            sessionEnded: currentSessionEnded
         });
 
         const signalRef = doc(collection(db, 'signals'));
@@ -776,12 +823,18 @@ async function publishSignal() {
         batch.set(adminRef, { ...adminPayload, createdAt: serverTimestamp() });
         await batch.commit();
 
+        // Clear optional override fields after publishing; keep the 3 primary controls ready.
         document.getElementById('sig-headline').value = '';
         document.getElementById('sig-body').value = '';
+        document.getElementById('sig-tag').value = '';
+        document.getElementById('sig-intended').value = 'undecided';
+        document.getElementById('sig-injection').value = '';
         document.getElementById('sig-scheduled-day').value = '';
         document.getElementById('sig-notes').value = '';
         document.getElementById('sig-template').value = '';
-        setSignalStatus(`Published to projector (${publicPayload.outletName} · ${publicPayload.sector}).`);
+
+        const modeLabel = source === 'auto' ? 'Auto-generated' : (source === 'hybrid' ? 'Generated + override' : 'Custom override');
+        setSignalStatus(`Published (${modeLabel}) — ${publicPayload.outletName} · ${publicPayload.sector} · ${publicPayload.tag}: "${publicPayload.headline}"`);
     } catch (e) {
         console.error('Publish signal failed', e);
         setSignalStatus(`Publish failed: ${e.message}`, true);
@@ -971,32 +1024,26 @@ window.endSession = async () => {
 window.resetSession = async () => {
     if (!confirm("WARNING: This will wipe all team portfolios, clear all signals, reset the market to Day 1, and resume trading. Are you sure?")) return;
     try {
-        await updateDoc(doc(db, "market_state", "global"), {
-            isPaused: false,
-            sessionEnded: false,
-            day: 1,
-            activeInjection: null,
-            injectionTicksLeft: 0,
-            stocks: baseStocks.map(s => ({ ...s, prevPrice: s.price }))
+        const { marketStateReset, teamReset, collectionsToClear } = buildResetState({
+            baseStocks,
+            initialCash: INITIAL_CASH
         });
+
+        await updateDoc(doc(db, "market_state", "global"), marketStateReset);
 
         const teamsSnap = await getDocs(collection(db, "teams"));
         const teamBatch = writeBatch(db);
         teamsSnap.forEach((teamDoc) => {
             const data = teamDoc.data();
             if (data.role === 'team') {
-                teamBatch.update(teamDoc.ref, {
-                    cash: INITIAL_CASH,
-                    holdings: {},
-                    netWorth: INITIAL_CASH,
-                    history: [INITIAL_CASH]
-                });
+                teamBatch.update(teamDoc.ref, teamReset);
             }
         });
         await teamBatch.commit();
 
-        await clearCollectionInBatches('signals');
-        await clearCollectionInBatches('signal_admin');
+        for (const colName of collectionsToClear) {
+            await clearCollectionInBatches(colName);
+        }
         setSignalStatus('Session reset — all signals cleared.');
     } catch (e) {
         console.error("Reset failed", e);

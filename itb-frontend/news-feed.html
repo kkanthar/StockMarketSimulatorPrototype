@@ -133,7 +133,14 @@
 
     <script type="module">
         // Public-only projector feed: reads market_state/global and `signals` only.
-        import { OUTLETS, SIGNAL_TEMPLATES, sanitizeForProjector, escapeHtml } from './signals-data.js';
+        // Shared story generation and sanitizeForProjector live in signals-data.js.
+        import {
+            INJECTION_MODIFIERS,
+            computeStockPctChange,
+            generateMarketStory,
+            sanitizeForProjector,
+            escapeHtml
+        } from './signals-data.js';
 
         const USE_FIREBASE = true;
         const DEV_MODE = false;
@@ -141,37 +148,8 @@
         const UI_REFRESH_INTERVAL = DEV_MODE ? 25000 : 300000;
         const MOCK_TICK_INTERVAL_MS = 4000;
         const GLOBAL_UPWARD_BIAS = 0.0005;
-
-        const INJECTION_MODIFIERS = {
-            recession:               { trend: -0.015, volMultiplier: 1.5, targetSector: 'all' },
-            tech_boom:               { trend: 0.025,  volMultiplier: 1.2, targetSector: 'Technology' },
-            rate_hike:               { trend: -0.02,  volMultiplier: 1.1, targetSector: 'all' },
-            inflation:               { trend: 0,      volMultiplier: 2.5, targetSector: 'all' },
-            recovery:                { trend: 0.005,  volMultiplier: 0.8, targetSector: 'all' },
-            ai_boom:                 { trend: 0.035,  volMultiplier: 1.5, targetSector: 'Technology' },
-            energy_crisis:           { trend: 0.04,   volMultiplier: 2.0, targetSector: 'Energy' },
-            retail_collapse:         { trend: -0.03,  volMultiplier: 1.8, targetSector: 'Consumer Discretionary' },
-            fintech_surge:           { trend: 0.025,  volMultiplier: 1.3, targetSector: 'Financials' },
-            health_scare:            { trend: -0.025, volMultiplier: 2.5, targetSector: 'Healthcare' },
-            transport_disruption:    { trend: -0.02,  volMultiplier: 1.5, targetSector: 'Transportation' },
-            housing_crash:           { trend: -0.035, volMultiplier: 1.2, targetSector: 'Real Estate' },
-            industrial_slowdown:     { trend: -0.015, volMultiplier: 0.9, targetSector: 'Industrials' },
-            staples_defensive_rally: { trend: 0.01,   volMultiplier: 0.7, targetSector: 'Consumer Staples' },
-            commodity_shock:         { trend: -0.02,  volMultiplier: 1.6, targetSector: 'Materials' }
-        };
-
-        const SECTOR_DEPENDENCIES = {
-            "Technology":             { correlated: "Financials",             inverse: "Energy" },
-            "Consumer Discretionary": { correlated: "Transportation",         inverse: "Materials" },
-            "Consumer Staples":       { correlated: "Technology",             inverse: "Materials" },
-            "Financials":             { correlated: "Technology",             inverse: "Real Estate" },
-            "Healthcare":             { correlated: "Consumer Discretionary", inverse: "Materials" },
-            "Energy":                 { correlated: "Industrials",            inverse: "Materials" },
-            "Transportation":         { correlated: "Consumer Discretionary", inverse: "Energy" },
-            "Real Estate":            { correlated: "Financials",             inverse: "Materials" },
-            "Industrials":            { correlated: "Transportation",         inverse: "Materials" },
-            "Materials":              { correlated: "Consumer Discretionary", inverse: "Energy" }
-        };
+        const MAX_ARCHIVE_ITEMS = 20;
+        const MAX_DISPLAY_CARDS = 4;
 
         const mockBaseStocks = [
             { ticker: "SKY", name: "Skynet AI Solutions", sector: "Technology", price: 148.25, volatility: 0.075, trend: 0.0022 },
@@ -226,81 +204,6 @@
             { ticker: "MDC", name: "Meridian Dirt & Concrete", sector: "Materials", price: 55.90, volatility: 0.054, trend: -0.0007 }
         ];
 
-        const HEADLINES = {
-            broadBoom: [
-                "BROAD RALLY: {label} LIFTS THE ENTIRE TAPE",
-                "MARKETS WIDE: {label} PUTS A BID UNDER EVERY SECTOR",
-                "DESKS TURN CONSTRUCTIVE AS {label} SPREADS ACROSS THE BOARD"
-            ],
-            broadCrash: [
-                "MARKET-WIDE SELL PROGRAM TRIGGERED BY {label}",
-                "{label}: RED ACROSS THE BOARD AS SELLING ACCELERATES",
-                "TAPE BLEEDS BROADLY AS {label} TAKES HOLD"
-            ],
-            broadNeutral: [
-                "{label}: VOLATILITY SPIKES {volMultiplier}X BASELINE, DIRECTION UNCLEAR",
-                "TRADERS BRACE FOR CHOP AS {label} SCRAMBLES PRICE SIGNALS",
-                "{label} KEEPS DESKS GUESSING — VIOLENT, DIRECTIONLESS SWINGS"
-            ],
-            sectorBoom: [
-                "{sectorUpper} STOCKS SURGE AS {label} TAKES HOLD",
-                "{ticker} LEADS {sectorUpper} RALLY, {pct} ON THE TAPE",
-                "TRADERS PILE INTO {sectorUpper} ON {label} MOMENTUM",
-                "{label}: {sectorUpper} DESKS REPORT RECORD VOLUME"
-            ],
-            sectorCrash: [
-                "{sectorUpper} SELLS OFF HARD AS {label} SPREADS",
-                "{ticker} TUMBLES {pct} AS {label} RATTLES {sectorUpper}",
-                "LIQUIDITY THINS IN {sectorUpper} AMID {label}",
-                "{label}: DESKS FLEE {sectorUpper} POSITIONS"
-            ],
-            neutral: [
-                "MARKET UPDATE: CHOPPY CONDITIONS PERSIST ON DAY {day}",
-                "TAPE STALLS AS DESKS AWAIT NEXT CATALYST",
-                "LOW-VOLUME DRIFT DOMINATES DAY {day} SESSION",
-                "{ticker} DRIFTS {pct} IN A QUIET SESSION"
-            ],
-            rumor: [
-                "UNVERIFIED: {sourceSectorUpper} JITTERS BLEED INTO {targetSectorUpper}",
-                "DESK CHATTER: {sourceSectorUpper} MOVE SPARKS {sentiment} FOR {targetSectorUpper}",
-                "TRADING FLOOR TALK: {targetSectorUpper} EYED AS {sourceSectorUpper} FLOWS SHIFT"
-            ]
-        };
-
-        const BODIES = {
-            sectorBoom: [
-                "{company} ({ticker}) is pacing the move, adding {pct} intraday. {spillover}",
-                "Call volume in {sector} names is running well above average as the {label} narrative takes hold. {spillover}",
-                "Momentum desks are chasing the tape higher across {sector}, with implied vol near {volMultiplier}x baseline. {spillover}"
-            ],
-            sectorCrash: [
-                "{company} ({ticker}) is leading losses, {pct}, as {label} pressures the sector. {spillover}",
-                "Risk desks are trimming {sector} exposure fast, with implied vol running near {volMultiplier}x baseline. {spillover}",
-                "Panic selling is evident across {sector} order books as the {label} narrative spreads. {spillover}"
-            ],
-            broadBoom: [
-                "Breadth is strong, with advancers outpacing decliners across every sector on the board. {company} ({ticker}) is among the standouts, {pct}.",
-                "The rising tide is lifting even historically defensive names as {label} sentiment takes hold market-wide."
-            ],
-            broadCrash: [
-                "Breadth is ugly — decliners are swamping advancers across every sector on the board. {company} ({ticker}) is off {pct}, among the day's laggards.",
-                "Institutional desks are rotating hard into cash equivalents as the {label} narrative dominates order flow."
-            ],
-            broadNeutral: [
-                "Price signals are scrambled — {company} ({ticker}) alone has swung {pct} intraday with no clear direction.",
-                "Realized vol is spiking across the board even as net direction stays close to flat. Expect wide intraday swings."
-            ],
-            neutral: [
-                "Volume remains average as traders await the next major macroeconomic catalyst. {company} ({ticker}) is drifting {pct} in quiet trade.",
-                "Nothing on the calendar today. Desks are marking time until the next scheduled catalyst.",
-                "Risk appetite is stable. {company} ({ticker}) is essentially flat, {pct}, in a low-conviction tape."
-            ],
-            rumor: [
-                "Desk chatter suggests the current action in {sourceSector} is creating {sentiment} for {targetSector}. Unconfirmed — proceed with caution.",
-                "Sources describe {targetSector} order flow shifting on {sourceSector} headlines. Nothing official yet; treat as speculative."
-            ]
-        };
-
         let marketState = {
             isPaused: false,
             sessionEnded: false,
@@ -313,156 +216,72 @@
         let publishedSignals = [];
         let db, fsDoc, fsOnSnapshot, fsUpdateDoc;
 
-        function fill(str, data) {
-            return str.replace(/\{(\w+)\}/g, (_, k) => (data[k] !== undefined && data[k] !== null ? data[k] : ''));
-        }
-        function pick(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
-        function pickOutlet() { return pick(OUTLETS); }
-        function fmtPct(n) { return `${n > 0 ? '+' : ''}${n.toFixed(2)}%`; }
-        function pctChange(stock) {
-            if (!stock.prevPrice) return 0;
-            return ((stock.price - stock.prevPrice) / stock.prevPrice) * 100;
-        }
-        function topMover(sector) {
-            const pool = (sector === 'all') ? marketState.stocks : marketState.stocks.filter(s => s.sector === sector);
-            if (!pool.length) return null;
-            return pool.reduce((best, s) => Math.abs(pctChange(s)) > Math.abs(pctChange(best)) ? s : best, pool[0]);
-        }
-        function pickRandomSector() {
-            return pick(Object.keys(SECTOR_DEPENDENCIES));
-        }
-        function spilloverSentence(sector, tone) {
-            const dep = SECTOR_DEPENDENCIES[sector];
-            if (!dep) return '';
-            if (tone === 'boom') return `Correlated flows are already lifting ${dep.correlated}, while ${dep.inverse} names lag on the rotation out.`;
-            if (tone === 'crash') return `${dep.inverse} is catching a bid as capital rotates to safety, while ${dep.correlated} slides in sympathy.`;
-            return `Desks are watching for spillover into ${dep.correlated} and ${dep.inverse}.`;
-        }
-        function classify(type) {
-            const mod = INJECTION_MODIFIERS[type];
-            if (!mod) return null;
-            const scope = mod.targetSector === 'all' ? 'broad' : 'sector';
-            const tone = mod.trend > 0 ? 'boom' : (mod.trend < 0 ? 'crash' : 'neutral');
-            return { scope, tone, sector: mod.targetSector, volMultiplier: mod.volMultiplier, label: type.replace(/_/g, ' ').toUpperCase() };
+        function pick(arr) {
+            return arr[Math.floor(Math.random() * arr.length)];
         }
 
         function pushNews({ headline, body, type, tag, mover, outletName, sector }) {
-            const chosenOutlet = outletName || pickOutlet().name;
             const now = Date.now();
             newsArchive.unshift({
                 headline,
                 body,
-                type,
-                tag,
+                type: type || 'neutral',
+                tag: tag || 'MARKET',
                 mover: mover || null,
-                outletName: chosenOutlet,
+                outletName: outletName || 'Meridian Wire',
                 sector: sector || 'Market',
                 time: new Date(now).toLocaleTimeString('en-US', { hour12: false }),
                 day: marketState.day,
                 sortTs: now
             });
-            if (newsArchive.length > 20) newsArchive.pop();
+            if (newsArchive.length > MAX_ARCHIVE_ITEMS) newsArchive.pop();
         }
 
-        function pushInjectionHeadline(type) {
-            const c = classify(type);
-            if (!c) return;
-            const mover = topMover(c.sector);
-            const pct = mover ? fmtPct(pctChange(mover)) : fmtPct(Math.random() * 2 + 0.2);
-            const sectorUpper = c.sector === 'all' ? 'THE BROADER MARKET' : c.sector.toUpperCase();
-            const data = {
-                label: c.label, sectorUpper, sector: c.sector,
-                ticker: mover ? mover.ticker : 'THE TAPE',
-                company: mover ? mover.name : 'Benchmark names',
-                pct, volMultiplier: c.volMultiplier,
-                spillover: c.scope === 'sector' ? spilloverSentence(c.sector, c.tone) : ''
-            };
-            const key = c.scope === 'broad'
-                ? (c.tone === 'boom' ? 'broadBoom' : c.tone === 'crash' ? 'broadCrash' : 'broadNeutral')
-                : (c.tone === 'crash' ? 'sectorCrash' : 'sectorBoom');
-            pushNews({
-                headline: fill(pick(HEADLINES[key]), data),
-                body: fill(pick(BODIES[key]), data),
-                type: c.tone === 'boom' ? 'positive' : 'urgent',
-                tag: c.label,
-                mover: mover ? { ticker: mover.ticker, pct: pctChange(mover) } : null,
-                outletName: pickOutlet().name,
-                sector: c.sector === 'all' ? 'Macro' : c.sector
-            });
-        }
-
-        function generateDependencyRumor(sourceSector) {
-            const dep = SECTOR_DEPENDENCIES[sourceSector];
-            if (!dep) return;
-            const isPositive = Math.random() > 0.5;
-            const targetSector = isPositive ? dep.correlated : dep.inverse;
-            const data = {
-                sourceSector, targetSector,
-                sourceSectorUpper: sourceSector.toUpperCase(),
-                targetSectorUpper: targetSector.toUpperCase(),
-                sentiment: isPositive ? 'positive spillover' : 'collateral damage'
-            };
-            pushNews({
-                headline: fill(pick(HEADLINES.rumor), data),
-                body: fill(pick(BODIES.rumor), data),
-                type: 'rumor',
-                tag: 'RUMOR',
-                outletName: pickOutlet().name,
-                sector: targetSector
-            });
-        }
-
-        function pushRandomTemplateSignal() {
-            const tpl = pick(SIGNAL_TEMPLATES);
-            const outlet = pickOutlet();
-            pushNews({
-                headline: tpl.headline,
-                body: tpl.body,
-                type: 'rumor',
-                tag: 'RUMOR',
-                outletName: outlet.name,
-                sector: tpl.sector
-            });
-        }
-
-        function pushNeutralHeadline() {
-            const mover = topMover('all');
-            const pct = mover ? fmtPct(pctChange(mover)) : fmtPct(0);
-            const data = {
-                day: marketState.day,
-                ticker: mover ? mover.ticker : 'the index',
-                company: mover ? mover.name : 'The broad tape',
-                pct
-            };
-            pushNews({
-                headline: fill(pick(HEADLINES.neutral), data),
-                body: fill(pick(BODIES.neutral), data),
-                type: 'neutral',
-                tag: 'MARKET',
-                mover: mover ? { ticker: mover.ticker, pct: pctChange(mover) } : null,
-                outletName: pickOutlet().name,
-                sector: mover ? mover.sector : 'Macro'
-            });
-        }
-
+        /**
+         * Automatically generates market updates, active-injection reports,
+         * sector spillover rumors, and hedged SIGNAL_TEMPLATES items using
+         * the shared generator in signals-data.js.
+         */
         function generateNews() {
             if (marketState.isPaused || marketState.sessionEnded) return;
             const hasInjection = marketState.activeInjection && marketState.injectionTicksLeft > 0;
             const roll = Math.random();
 
             if (hasInjection) {
-                pushInjectionHeadline(marketState.activeInjection);
+                pushNews(generateMarketStory({
+                    marketState,
+                    targetHint: marketState.activeInjection,
+                    preferLiveReport: true
+                }));
+
                 if (roll > 0.55) {
                     const mod = INJECTION_MODIFIERS[marketState.activeInjection];
-                    const source = (mod && mod.targetSector !== 'all') ? mod.targetSector : pickRandomSector();
-                    generateDependencyRumor(source);
+                    const source = (mod && mod.targetSector !== 'all') ? mod.targetSector : null;
+                    pushNews(generateMarketStory({
+                        marketState,
+                        sector: source,
+                        targetHint: 'spillover',
+                        preferLiveReport: true
+                    }));
                 }
             } else if (roll > 0.72) {
-                pushRandomTemplateSignal();
+                pushNews(generateMarketStory({
+                    marketState,
+                    targetHint: 'auto',
+                    preferLiveReport: false
+                }));
             } else if (roll > 0.45) {
-                generateDependencyRumor(pickRandomSector());
+                pushNews(generateMarketStory({
+                    marketState,
+                    targetHint: 'spillover',
+                    preferLiveReport: true
+                }));
             } else {
-                pushNeutralHeadline();
+                pushNews(generateMarketStory({
+                    marketState,
+                    targetHint: 'neutral',
+                    preferLiveReport: true
+                }));
             }
         }
 
@@ -471,11 +290,11 @@
             const wrap = document.getElementById('cards-wrap');
             wrap.innerHTML = '';
 
-            // Merge published items from Firestore `signals` and local ambient chatter;
-            // newest items always sit at the top.
+            // Merge published items from Firestore `signals` and local automated coverage;
+            // newest items always sit at the top, capped at 4 cards on screen.
             const displayItems = [...publishedSignals, ...newsArchive]
                 .sort((a, b) => (b.sortTs || 0) - (a.sortTs || 0))
-                .slice(0, 4);
+                .slice(0, MAX_DISPLAY_CARDS);
 
             displayItems.forEach((item, index) => {
                 const card = document.createElement('div');
@@ -508,7 +327,7 @@
             const el = document.getElementById('ticker-content');
             if (!marketState.stocks || !marketState.stocks.length) return;
             el.innerHTML = marketState.stocks.map(s => {
-                const pct = pctChange(s);
+                const pct = computeStockPctChange(s);
                 const color = pct > 0 ? 'text-green' : (pct < 0 ? 'text-red' : '');
                 const arrow = pct > 0 ? '▲' : (pct < 0 ? '▼' : '—');
                 return `<span class="ticker-item">${escapeHtml(s.ticker)} <span class="${color}">${arrow} ${Math.abs(pct).toFixed(2)}%</span></span>`;
@@ -551,7 +370,9 @@
 
         async function initFirebase() {
             try {
-                const cfg = await import('./firebase-config.js'); // This module should export { db } initialized with your Firebase config 
+                const cfg = await import('./firebase-config.js');
+                if (!cfg || !cfg.db) throw new Error('Missing Firestore db export from ./firebase-config.js');
+
                 const fs = await import("https://www.gstatic.com/firebasejs/10.8.1/firebase-firestore.js");
                 db = cfg.db;
                 fsDoc = fs.doc;
@@ -569,7 +390,7 @@
                 const signalsQuery = fs.query(
                     fs.collection(db, 'signals'),
                     fs.orderBy('publishedAt', 'desc'),
-                    fs.limit(20)
+                    fs.limit(MAX_ARCHIVE_ITEMS)
                 );
                 fsOnSnapshot(signalsQuery, (snap) => {
                     publishedSignals = [];

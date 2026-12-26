@@ -1,5 +1,6 @@
 import { db, getSession } from './firebase-config.js';
 import { doc, onSnapshot, updateDoc, addDoc, collection, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.8.1/firebase-firestore.js";
+import { renderStockProfileHtml, formatRecentMoveNote } from './stock-profiles.js';
 
 const session = getSession();
 if (!session || session.role !== 'team') window.location.href = "index.html";
@@ -114,10 +115,15 @@ const updatePortfolioChart = () => {
 window.openTradePanel = (ticker) => {
     if (liveMarketData.sessionEnded || liveMarketData.isPaused) return;
 
-    selectedTicker = ticker;
     const stock = liveMarketData.stocks.find(s => s.ticker === ticker);
+    if (!stock) return;
+    selectedTicker = ticker;
     document.getElementById('panel-ticker').innerText = stock.ticker;
     document.getElementById('panel-price').innerText = formatCurrency(stock.price);
+    const panelProfile = document.getElementById('panel-profile');
+    if (panelProfile) {
+        panelProfile.innerHTML = renderStockProfileHtml(stock, escapeHtml);
+    }
     document.getElementById('trade-panel').classList.add('open');
 };
 
@@ -200,6 +206,17 @@ const updateHoldingStatsPanels = () => {
                 </div>
             `;
         }
+
+        const profileContainer = document.getElementById(`profile-${ticker}`);
+        if (profileContainer) {
+            if (profileContainer.dataset.loaded !== ticker) {
+                profileContainer.innerHTML = renderStockProfileHtml(stock, escapeHtml);
+                profileContainer.dataset.loaded = ticker;
+            } else {
+                const moveEl = profileContainer.querySelector('[data-role="profile-move"]');
+                if (moveEl) moveEl.innerText = formatRecentMoveNote(stock.price, stock.prevPrice);
+            }
+        }
     }
 };
 
@@ -245,7 +262,11 @@ onSnapshot(doc(db, "market_state", "global"), (snap) => {
     
     if (selectedTicker) {
         const panelStock = liveMarketData.stocks.find(s => s.ticker === selectedTicker);
-        if (panelStock) document.getElementById('panel-price').innerText = formatCurrency(panelStock.price);
+        if (panelStock) {
+            document.getElementById('panel-price').innerText = formatCurrency(panelStock.price);
+            const panelMove = document.querySelector('#panel-profile [data-role="profile-move"]');
+            if (panelMove) panelMove.innerText = formatRecentMoveNote(panelStock.price, panelStock.prevPrice);
+        }
     }
 });
 
@@ -289,6 +310,10 @@ onSnapshot(doc(db, "teams", session.id), (snap) => {
             wrapper.innerHTML = `
                 <div id="stats-${ticker}"></div>
                 <div id="chart-${ticker}" style="height: ${HOLDING_CHART_HEIGHT}px; width: 100%;"></div>
+                <details class="profile-toggle">
+                    <summary>Company & Dependency Profile</summary>
+                    <div id="profile-${escapeHtml(ticker)}"></div>
+                </details>
             `;
             container.appendChild(wrapper);
 

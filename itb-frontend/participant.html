@@ -38,6 +38,44 @@
             color: var(--bbg-text-muted); font-size: 0.72rem;
             font-weight: normal; margin-top: 2px;
         }
+
+        /* Stock Research Profile */
+        .profile-toggle {
+            margin-top: 12px; border-top: 1px solid var(--bbg-border); padding-top: 8px;
+        }
+        .profile-toggle summary {
+            cursor: pointer; color: var(--bbg-orange); font-size: 0.72rem;
+            font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px;
+            user-select: none;
+        }
+        .stock-profile {
+            margin-top: 10px; padding: 12px; background: var(--bbg-bg);
+            border: 1px solid var(--bbg-border); font-size: 0.8rem; line-height: 1.45;
+        }
+        .profile-header {
+            display: flex; justify-content: space-between; align-items: flex-start;
+            gap: 8px; border-bottom: 1px solid var(--bbg-border);
+            padding-bottom: 8px; margin-bottom: 10px; flex-wrap: wrap;
+        }
+        .profile-title { margin: 0; font-size: 0.9rem; font-weight: 600; }
+        .profile-ticker { color: var(--bbg-orange); }
+        .profile-name { color: var(--bbg-text-main); }
+        .profile-section { margin-bottom: 10px; }
+        .profile-label {
+            color: var(--bbg-text-muted); font-size: 0.68rem; font-weight: 700;
+            text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 3px;
+        }
+        .profile-sublabel {
+            color: var(--bbg-orange); font-size: 0.68rem; text-transform: uppercase;
+            letter-spacing: 0.4px; margin: 6px 0 2px 0;
+        }
+        .profile-text { margin: 0; color: #d8d8d8; }
+        .profile-list { margin: 2px 0 0 0; padding-left: 16px; color: #cccccc; }
+        .profile-list li { margin-bottom: 3px; }
+        .profile-move {
+            border-top: 1px dashed var(--bbg-border); padding-top: 6px;
+            color: var(--bbg-text-muted); font-size: 0.7rem;
+        }
         
         table { width: 100%; border-collapse: collapse; margin-top: 10px; }
         th, td { text-align: right; padding: 8px 10px; border-bottom: 1px solid var(--bbg-border); font-size: 0.85rem; }
@@ -48,8 +86,12 @@
         .text-green { color: var(--bbg-green); } .text-red { color: var(--bbg-red); }
         
         /* Slide-out Trade Panel */
-        .slide-out { position: fixed; right: -400px; top: 0; width: 400px; height: 100vh; background: var(--bbg-panel); border-left: 1px solid var(--bbg-border); transition: right 0.3s ease; z-index: 1000; padding: 20px; box-shadow: -5px 0 15px rgba(0,0,0,0.5); }
-        .slide-out.open { right: 0; }
+        .slide-out {
+            position: fixed; right: -420px; top: 0; width: 420px; max-width: 100vw;
+            height: 100vh; overflow-y: auto; background: var(--bbg-panel);
+            border-left: 1px solid var(--bbg-border); transition: right 0.3s ease;
+            z-index: 1000; padding: 20px; box-shadow: -5px 0 15px rgba(0,0,0,0.5);
+        } .slide-out.open { right: 0; }
         input, button { width: 100%; padding: 10px; margin: 8px 0; border: 1px solid var(--bbg-border); background: var(--bbg-bg); color: white; font-family: var(--font-stack); }
         button { font-weight: 600; cursor: pointer; text-transform: uppercase; letter-spacing: 1px; }
         .btn-buy { background: transparent; color: var(--bbg-green); border-color: var(--bbg-green); }
@@ -128,6 +170,7 @@
         <button id="btn-buy" class="btn-buy">BUY</button>
         <button id="btn-sell" class="btn-sell">SELL</button>
         <button onclick="document.getElementById('trade-panel').classList.remove('open')" class="btn-outline" style="margin-top: 20px;">CANCEL</button>
+        <div id="panel-profile"></div>
     </div>
 
     <script type="module" src="participant.js"></script>

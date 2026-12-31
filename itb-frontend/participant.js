@@ -1,5 +1,5 @@
 import { db, getSession } from './firebase-config.js';
-import { doc, onSnapshot, updateDoc, addDoc, collection, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.8.1/firebase-firestore.js";
+import { doc, onSnapshot, runTransaction, collection, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.8.1/firebase-firestore.js";
 import { renderStockProfileHtml, formatRecentMoveNote } from './stock-profiles.js';
 
 const session = getSession();
@@ -12,6 +12,7 @@ let selectedTicker = null;
 let currentActiveInjection = null;
 let hasFittedPortfolio = false;
 let lastPortfolioDay = null;
+let lastMarketDay = null;
 
 const PORTFOLIO_CHART_HEIGHT = 420;
 const HOLDING_CHART_HEIGHT = 310;
@@ -220,11 +221,42 @@ const updateHoldingStatsPanels = () => {
     }
 };
 
+const updateMarketStatus = (market) => {
+    const statusEl = document.getElementById('market-status');
+    if (!statusEl || !market) return;
+    statusEl.style.color = '';
+    if (market.sessionEnded) {
+        statusEl.innerText = 'ENDED';
+        statusEl.className = 'text-red';
+    } else if (market.isPaused) {
+        statusEl.innerText = 'PAUSED';
+        statusEl.className = '';
+        statusEl.style.color = 'var(--bbg-orange)';
+    } else {
+        statusEl.innerText = 'OPEN';
+        statusEl.className = 'text-green';
+    }
+};
+
 // MARKET STATE LISTENER
 onSnapshot(doc(db, "market_state", "global"), (snap) => {
     liveMarketData = snap.data();
     if (!liveMarketData || !liveMarketData.stocks) return;
 
+    // Detect session reset (day jumped backwards) and tear down stale charts/history
+    if (lastMarketDay !== null && liveMarketData.day < lastMarketDay) {
+        Object.keys(historicalPrices).forEach((k) => delete historicalPrices[k]);
+        for (const [, data] of individualChartsMap.entries()) {
+            data.chart.remove();
+            data.containerElement.remove();
+        }
+        individualChartsMap.clear();
+        lastPortfolioDay = null;
+        hasFittedPortfolio = false;
+    }
+    lastMarketDay = liveMarketData.day;
+
+    updateMarketStatus(liveMarketData);
     document.getElementById('sim-day').innerText = liveMarketData.day;
     updateMarketTable(liveMarketData.stocks);
     updatePortfolioChart();
@@ -268,6 +300,8 @@ onSnapshot(doc(db, "market_state", "global"), (snap) => {
             if (panelMove) panelMove.innerText = formatRecentMoveNote(panelStock.price, panelStock.prevPrice);
         }
     }
+}, (err) => {
+    console.error("Market state listener error:", err);
 });
 
 // TEAM DATA LISTENER
@@ -297,6 +331,7 @@ onSnapshot(doc(db, "teams", session.id), (snap) => {
     // Remove charts for stocks that were sold off completely
     for (const [ticker, data] of individualChartsMap.entries()) {
         if (!currentHoldings.includes(ticker)) {
+            data.chart.remove();
             data.containerElement.remove();
             individualChartsMap.delete(ticker);
         }
@@ -337,6 +372,8 @@ onSnapshot(doc(db, "teams", session.id), (snap) => {
     });
 
     updateHoldingStatsPanels();
+}, (err) => {
+    console.error("Team listener error:", err);
 });
 
 // Resize Observer to keep charts fluid
@@ -352,60 +389,97 @@ new ResizeObserver(() => {
 }).observe(document.body);
 
 // --- TRADING LOGIC ---
-document.getElementById('btn-buy').onclick = async () => {
-    if (liveMarketData.isPaused || liveMarketData.sessionEnded) return alert("Market is currently closed.");
-
-    const qty = parseInt(document.getElementById('trade-qty').value);
-    if (!qty || qty <= 0) return alert("Invalid quantity");
-    
-    const stock = liveMarketData.stocks.find(s => s.ticker === selectedTicker);
-    const totalCost = stock.price * qty;
-    
-    if (liveTeamData.cash < totalCost) return alert("Insufficient Purchasing Power");
-    
-    let newHoldings = { ...liveTeamData.holdings };
-    if (!newHoldings[selectedTicker]) newHoldings[selectedTicker] = { shares: 0, totalCost: 0 };
-    newHoldings[selectedTicker].shares += qty;
-    newHoldings[selectedTicker].totalCost += totalCost;
-
-    try {
-        await updateDoc(doc(db, "teams", session.id), {
-            cash: liveTeamData.cash - totalCost,
-            holdings: newHoldings
-        });
-        await addDoc(collection(db, "transaction_log"), {
-            teamId: session.name, ticker: selectedTicker, action: 'BUY', shares: qty, price: stock.price, timestamp: serverTimestamp()
-        });
-        document.getElementById('trade-panel').classList.remove('open');
-        document.getElementById('trade-qty').value = '';
-    } catch(e) { console.error("Trade failed", e); }
+const btnBuy = document.getElementById('btn-buy');
+const btnSell = document.getElementById('btn-sell');
+const setTradeButtonsDisabled = (disabled) => {
+    btnBuy.disabled = disabled;
+    btnSell.disabled = disabled;
 };
 
-document.getElementById('btn-sell').onclick = async () => {
-    if (liveMarketData.isPaused || liveMarketData.sessionEnded) return alert("Market is currently closed.");
-
-    const qty = parseInt(document.getElementById('trade-qty').value);
+const executeOrder = async (action) => {
+    const qty = parseInt(document.getElementById('trade-qty').value, 10);
     if (!qty || qty <= 0) return alert("Invalid quantity");
-    
-    const holding = liveTeamData.holdings[selectedTicker];
-    if (!holding || holding.shares < qty) return alert("Insufficient Shares");
-    
-    const stock = liveMarketData.stocks.find(s => s.ticker === selectedTicker);
-    const totalRevenue = stock.price * qty;
-    
-    let newHoldings = { ...liveTeamData.holdings };
-    newHoldings[selectedTicker].shares -= qty;
-    if (newHoldings[selectedTicker].shares === 0) delete newHoldings[selectedTicker];
+    if (!selectedTicker) return alert("No stock selected");
 
+    const ticker = selectedTicker;
+    const marketRef = doc(db, "market_state", "global");
+    const teamRef = doc(db, "teams", session.id);
+    const txLogRef = doc(collection(db, "transaction_log"));
+
+    setTradeButtonsDisabled(true);
     try {
-        await updateDoc(doc(db, "teams", session.id), {
-            cash: liveTeamData.cash + totalRevenue,
-            holdings: newHoldings
+        await runTransaction(db, async (tx) => {
+            const marketSnap = await tx.get(marketRef);
+            const teamSnap = await tx.get(teamRef);
+            if (!marketSnap.exists()) throw new Error("Market state unavailable.");
+            if (!teamSnap.exists()) throw new Error("Team data unavailable.");
+
+            const market = marketSnap.data();
+            if (market.isPaused || market.sessionEnded) {
+                throw new Error("Market is currently closed.");
+            }
+
+            const stock = (market.stocks || []).find((s) => s.ticker === ticker);
+            if (!stock) throw new Error("Invalid stock selected.");
+
+            const team = teamSnap.data();
+            const newHoldings = JSON.parse(JSON.stringify(team.holdings || {}));
+            const tradeValue = stock.price * qty;
+
+            if (action === 'BUY') {
+                if (team.cash < tradeValue) throw new Error("Insufficient Purchasing Power");
+                if (!newHoldings[ticker]) newHoldings[ticker] = { shares: 0, totalCost: 0 };
+                newHoldings[ticker].shares += qty;
+                newHoldings[ticker].totalCost += tradeValue;
+                tx.update(teamRef, {
+                    cash: team.cash - tradeValue,
+                    holdings: newHoldings
+                });
+            } else {
+                const holding = newHoldings[ticker];
+                if (!holding || holding.shares < qty) throw new Error("Insufficient Shares");
+                const prevShares = holding.shares;
+                const remainingShares = prevShares - qty;
+                if (remainingShares === 0) {
+                    delete newHoldings[ticker];
+                } else {
+                    holding.shares = remainingShares;
+                    holding.totalCost *= remainingShares / prevShares;
+                }
+                tx.update(teamRef, {
+                    cash: team.cash + tradeValue,
+                    holdings: newHoldings
+                });
+            }
+
+            tx.set(txLogRef, {
+                teamId: session.name,
+                ticker,
+                action,
+                shares: qty,
+                price: stock.price,
+                timestamp: serverTimestamp()
+            });
         });
-        await addDoc(collection(db, "transaction_log"), {
-            teamId: session.name, ticker: selectedTicker, action: 'SELL', shares: qty, price: stock.price, timestamp: serverTimestamp()
-        });
+
         document.getElementById('trade-panel').classList.remove('open');
         document.getElementById('trade-qty').value = '';
-    } catch(e) { console.error("Trade failed", e); }
+    } catch (e) {
+        const msg = e?.message || '';
+        if (
+            msg === 'Market is currently closed.' ||
+            msg === 'Insufficient Purchasing Power' ||
+            msg === 'Insufficient Shares' ||
+            msg === 'Invalid stock selected.'
+        ) {
+            alert(msg);
+        } else {
+            console.error("Trade failed", e);
+        }
+    } finally {
+        setTradeButtonsDisabled(false);
+    }
 };
+
+btnBuy.onclick = () => executeOrder('BUY');
+btnSell.onclick = () => executeOrder('SELL');

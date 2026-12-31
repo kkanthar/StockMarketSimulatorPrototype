@@ -10,7 +10,8 @@ const serviceAccount = require('../serviceAccountKey.json');
 initializeApp({
   credential: cert(serviceAccount)
 });
-
+//3a. Set up the database connection
+const db = getFirestore();
 // 4. Set up the database connection
 const baseStocks = [
     // 1. TECHNOLOGY (Base Vol: 1.80 -> 0.08 | Base Trend: +0.08 -> 0.002)
